@@ -22,6 +22,7 @@ type EasyPostConfigResponse = {
   testKeyConfigured?: boolean;
   prodKeyConfigured?: boolean;
   shipFrom?: ShipFrom;
+  customsSigner?: string;
   message?: string;
 };
 
@@ -35,6 +36,7 @@ export default function EasyPostSettings() {
   const [testKeyConfigured, setTestKeyConfigured] = useState(false);
   const [prodKeyConfigured, setProdKeyConfigured] = useState(false);
   const [shipFrom, setShipFrom] = useState<ShipFrom>(EMPTY_SHIP_FROM);
+  const [customsSigner, setCustomsSigner] = useState('');
   const [error, setError] = useState('');
 
   const applyConfig = (data: EasyPostConfigResponse) => {
@@ -42,6 +44,7 @@ export default function EasyPostSettings() {
     setTestKeyConfigured(Boolean(data.testKeyConfigured));
     setProdKeyConfigured(Boolean(data.prodKeyConfigured));
     setShipFrom({ ...EMPTY_SHIP_FROM, ...(data.shipFrom ?? {}) });
+    setCustomsSigner(data.customsSigner ?? '');
   };
 
   useEffect(() => {
@@ -137,6 +140,26 @@ export default function EasyPostSettings() {
       >
         Save ship-from address
       </Button>
+
+      <Typography variant="subtitle2" sx={{ mt: 1 }}>International (customs)</Typography>
+      <Stack direction="row" sx={{ gap: 2, alignItems: 'flex-start', flexWrap: 'wrap' }}>
+        <TextField
+          size="small"
+          label="Customs signer"
+          value={customsSigner}
+          disabled={isLoading || isSaving}
+          onChange={(event) => setCustomsSigner(event.target.value)}
+          helperText="Person certifying customs declarations. Blank uses the ship-from name."
+          sx={{ minWidth: 320 }}
+        />
+        <Button
+          variant="outlined"
+          disabled={isLoading || isSaving}
+          onClick={() => void save({ customsSigner }, 'Customs signer saved.')}
+        >
+          Save signer
+        </Button>
+      </Stack>
       {error ? <Alert severity="error">{error}</Alert> : null}
     </Stack>
   );

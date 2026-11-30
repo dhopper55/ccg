@@ -82,6 +82,12 @@ export type ReverbWizardInput = {
   safeShipping: boolean;
   // Publish immediately instead of creating a draft (callers that don't say get a draft).
   publish: boolean;
+  // Adds the "all sales final" note to the description (kept through Save Changes syncs).
+  finalSale: boolean;
+  // Offer the listing to Canadian buyers. Flat/free listings send their own Canada rate;
+  // calculated listings take Canada's rate from the Reverb shipping profile.
+  shipsToCanada: boolean;
+  canadaShippingAmount: number | null;
 };
 
 export function parseReverbWizardInput(
@@ -120,6 +126,14 @@ export function parseReverbWizardInput(
 
   const safeShipping = toBooleanInput(body.safeShipping, false);
   const publish = toBooleanInput(body.publish, false);
+  const finalSale = toBooleanInput(body.finalSale, false);
+  const shipsToCanada = toBooleanInput(body.shipsToCanada, false);
+  let canadaShippingAmount: number | null = null;
+  if (shipsToCanada && shippingMethod !== 'calculated') {
+    const amount = parseCurrencyAmount(body.canadaShippingAmount);
+    if (amount == null || amount < 0) return { error: 'Enter the Canada shipping amount.' };
+    canadaShippingAmount = amount;
+  }
 
   return {
     value: {
@@ -132,6 +146,9 @@ export function parseReverbWizardInput(
       shippingProfileId,
       safeShipping,
       publish,
+      finalSale,
+      shipsToCanada,
+      canadaShippingAmount,
     },
   };
 }
@@ -283,6 +300,65 @@ export function toReverbDescriptionHtml(text: string): string {
     .join('');
 }
 
+// Notes CCG appends to the Reverb description. They're rebuilt on every description sync, so
+// they stay in place when the CCG sale description is edited.
+export type ReverbListingNotes = { finalSale: boolean; shipsToCanada: boolean };
+
+export function toReverbDescriptionWithNotes(text: string, notes?: ReverbListingNotes | null): string {
+  const parts = [toReverbDescriptionHtml(text)];
+  if (notes?.finalSale) {
+    parts.push('<p><strong>All sales are final.</strong> No returns or exchanges, so please ask any questions before you buy.</p>');
+  }
+  if (notes?.shipsToCanada) {
+    parts.push('<p><strong>Canadian buyers:</strong> any import duties, GST/HST and carrier brokerage fees are charged by the carrier on delivery and are not included in the shipping price.</p>');
+  }
+  return parts.join('');
+}
+
+// Reverb's region code for Canada in shipping.rates.
+const REVERB_CANADA_REGION = 'CA';
+
+function canadaRate(amount: number | null | undefined): Array<Record<string, unknown>> {
+  return amount == null ? [] : [{ rate: { amount: Math.max(0, amount).toFixed(2), currency: 'USD' }, region_code: REVERB_CANADA_REGION }];
+}
+
+export type ReverbListingOptions = { finalSale: boolean; shipsToCanada: boolean; canadaShippingCents: number | null };
+
+// Saved wizard choices for an item (null when none were saved or the table isn't there yet).
+export async function dbGetReverbListingOptions(inventoryItemId: number | string, env: Env): Promise<ReverbListingOptions | null> {
+  const row = await env.DB.prepare(
+    'SELECT final_sale, ships_to_canada, ca_shipping_cents FROM reverb_listing_options WHERE inventory_item_id = ?'
+  ).bind(Number(inventoryItemId)).first<Record<string, unknown>>().catch(() => null);
+  if (!row) return null;
+  return {
+    finalSale: Number(row.final_sale || 0) === 1,
+    shipsToCanada: Number(row.ships_to_canada || 0) === 1,
+    canadaShippingCents: row.ca_shipping_cents == null ? null : Number(row.ca_shipping_cents),
+  };
+}
+
+export async function dbSaveReverbListingOptions(
+  inventoryItemId: number | string,
+  options: ReverbListingOptions,
+  env: Env,
+): Promise<boolean> {
+  try {
+    await env.DB.prepare(
+      `INSERT INTO reverb_listing_options (inventory_item_id, final_sale, ships_to_canada, ca_shipping_cents, updated_at)
+       VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+       ON CONFLICT(inventory_item_id) DO UPDATE SET
+         final_sale = excluded.final_sale,
+         ships_to_canada = excluded.ships_to_canada,
+         ca_shipping_cents = excluded.ca_shipping_cents,
+         updated_at = CURRENT_TIMESTAMP`
+    ).bind(Number(inventoryItemId), options.finalSale ? 1 : 0, options.shipsToCanada ? 1 : 0, options.canadaShippingCents).run();
+    return true;
+  } catch (error) {
+    console.error('Saving Reverb listing options failed', { inventoryItemId, error: error instanceof Error ? error.message : String(error) });
+    return false;
+  }
+}
+
 export type ReverbListingSourceItem = {
   saleTitle: string;
   saleDescription: string;
@@ -304,16 +380,17 @@ export function buildReverbListingPayload(
   wizard: ReverbWizardInput,
 ): Record<string, unknown> {
   const shipping: Record<string, unknown> = { local: true };
+  const canada = wizard.shipsToCanada ? canadaRate(wizard.canadaShippingAmount) : [];
   if (wizard.shippingMethod === 'free') {
-    shipping.rates = [{ rate: { amount: '0.00', currency: 'USD' }, region_code: 'US_CON' }];
+    shipping.rates = [{ rate: { amount: '0.00', currency: 'USD' }, region_code: 'US_CON' }, ...canada];
   } else if (wizard.shippingMethod === 'flat') {
     shipping.rates = [{
       rate: { amount: (wizard.flatRateAmount ?? 0).toFixed(2), currency: 'USD' },
       region_code: 'US_CON',
-    }];
+    }, ...canada];
   }
-  // Deliberately never sending an "XX" (everywhere else) rate, so no international shipping is
-  // offered. For "calculated", carrier-calculated rates come from a shipping profile configured
+  // Deliberately never sending an "XX" (everywhere else) rate: international is Canada only, and
+  // only when the wizard asks for it. For "calculated", carrier-calculated rates come from a shipping profile configured
   // on reverb.com (shipping_profile_id below). Confirmed via a live test that package
   // dimensions/weight are NOT real fields here — sending them came back from Reverb as
   // local_pickup_only:true with no real shipping, so they were removed from the payload and the
@@ -323,7 +400,7 @@ export function buildReverbListingPayload(
     make: item.brand,
     model: item.model,
     title: item.saleTitle,
-    description: toReverbDescriptionHtml(item.saleDescription),
+    description: toReverbDescriptionWithNotes(item.saleDescription, { finalSale: wizard.finalSale, shipsToCanada: wizard.shipsToCanada }),
     finish: item.finish || undefined,
     year: item.yearRange || undefined,
     categories: [{ uuid: categoryUuid }],
@@ -373,12 +450,13 @@ export type ReverbListingUpdateSourceItem = {
 // guess on every edit would overwrite the real choice.
 export function buildReverbListingUpdatePayload(
   item: ReverbListingUpdateSourceItem,
+  notes?: ReverbListingNotes | null,
 ): Record<string, unknown> {
   return {
     make: item.brand,
     model: item.model,
     title: item.saleTitle,
-    description: toReverbDescriptionHtml(item.saleDescription),
+    description: toReverbDescriptionWithNotes(item.saleDescription, notes),
     finish: item.finish || undefined,
     year: item.yearRange || undefined,
     photos: item.imageUrls,
@@ -420,12 +498,20 @@ export async function fetchReverbShippingMode(
   return { ok: true, mode: calculated ? 'calculated' : 'manual' };
 }
 
-/** Flat/free listings: CCG's Allow Shipping + Shipping Price ($0 = free). Off = local pickup only. */
-export function buildReverbShippingPayload(allowShipping: boolean, fixedShippingAmount: number): Record<string, unknown> {
+/** Flat/free listings: CCG's Allow Shipping + Shipping Price ($0 = free). Off = local pickup only.
+ *  A saved Canada rate (from the listing wizard) is resent so a sync doesn't drop Canada. */
+export function buildReverbShippingPayload(
+  allowShipping: boolean,
+  fixedShippingAmount: number,
+  canadaShippingCents: number | null = null,
+): Record<string, unknown> {
   if (!allowShipping) return { local: true, rates: [] };
   return {
     local: true,
-    rates: [{ region_code: 'US_CON', rate: { amount: Math.max(0, fixedShippingAmount).toFixed(2), currency: 'USD' } }],
+    rates: [
+      { region_code: 'US_CON', rate: { amount: Math.max(0, fixedShippingAmount).toFixed(2), currency: 'USD' } },
+      ...canadaRate(canadaShippingCents == null ? null : canadaShippingCents / 100),
+    ],
   };
 }
 

@@ -27,6 +27,161 @@ export function carrierFamily(carrier: string): 'USPS' | 'UPS' | 'FedEx' | null 
   return null;
 }
 
+// ---- International ----------------------------------------------------------------------
+// Only Reverb orders can be international (CCG checkout and Gear Exchange are US-only), but
+// the shipping code goes by the destination country, not the channel.
+
+// US states and territories ship without customs.
+const DOMESTIC_COUNTRIES = new Set(['US', 'PR', 'VI', 'GU', 'AS', 'MP', 'UM']);
+
+export function isInternationalCountry(country: string): boolean {
+  return !DOMESTIC_COUNTRIES.has((country || 'US').trim().toUpperCase());
+}
+
+// US export filing (EEI in AESDirect) is required when one Schedule B / HS number on a shipment
+// is over $2,500 — except to Canada, which is exempt at any value (15 CFR 30.36).
+const EEI_THRESHOLD_CENTS = 250_000;
+const ITN_PATTERN = /^X\d{14}$/;
+
+const CANADA_PROVINCES: Record<string, string> = {
+  alberta: 'AB', 'british columbia': 'BC', manitoba: 'MB', 'new brunswick': 'NB',
+  'newfoundland and labrador': 'NL', newfoundland: 'NL', 'nova scotia': 'NS', ontario: 'ON',
+  'prince edward island': 'PE', quebec: 'QC', 'québec': 'QC', saskatchewan: 'SK',
+  'northwest territories': 'NT', nunavut: 'NU', yukon: 'YT',
+};
+
+// Carriers want Canadian provinces as two-letter codes and postal codes as "K1A 0B1".
+function normalizeRegionForCountry(country: string, state: string, postalCode: string): { state: string; zip: string } {
+  if (country !== 'CA') return { state, zip: postalCode };
+  const code = CANADA_PROVINCES[state.trim().toLowerCase()] || state.trim().toUpperCase();
+  const compact = postalCode.replace(/\s+/g, '').toUpperCase();
+  return { state: code, zip: /^[A-Z]\d[A-Z]\d[A-Z]\d$/.test(compact) ? `${compact.slice(0, 3)} ${compact.slice(3)}` : postalCode.trim() };
+}
+
+export type CustomsItem = {
+  description: string;
+  quantity: number;
+  valueCents: number;
+  weightOz: number;
+  hsTariffNumber: string;
+  originCountry: string;
+};
+
+// Best guess at a customs description + 6-digit HS code from the CCG category; the panel
+// shows it for confirmation before anything is sent.
+function guessCustomsFromCategory(categoryPath: string, title: string, condition: string): { description: string; hsTariffNumber: string } {
+  const text = `${categoryPath} ${title}`.toLowerCase();
+  const used = /^new\b/i.test(condition.trim()) ? '' : 'Used ';
+  const pick = (description: string, hsTariffNumber: string) => ({ description: `${used}${description}`, hsTariffNumber });
+  if (/\b(case|gig ?bag)\b/.test(text)) return pick('instrument case', '420299');
+  if (/\b(pedal|effects?|stompbox)\b/.test(text)) return pick('guitar effects pedal', '854370');
+  if (/\b(cab|cabinet)\b/.test(text)) return pick('guitar speaker cabinet', '851822');
+  if (/\b(amp|amps|amplifier|combo|head)\b/.test(text)) return pick('guitar amplifier', '851840');
+  if (/\b(acoustic|classical|dreadnought|ukulele|mandolin|banjo|violin)\b/.test(text)) {
+    return pick(/\bbass\b/.test(text) ? 'acoustic bass guitar' : /\b(ukulele|mandolin|banjo|violin)\b/.test(text) ? 'string instrument' : 'acoustic guitar', '920290');
+  }
+  if (/\bbass\b/.test(text)) return pick('electric bass guitar', '920790');
+  if (/\bguitars?\b/.test(text)) return pick('electric guitar', '920790');
+  return { description: '', hsTariffNumber: '' };
+}
+
+// Customs lines prefilled from the order: what the buyer paid for each item (from its payment
+// row, less shipping and tax), plus a description / HS code guessed from the category.
+export async function dbGetCustomsDefaults(
+  orderId: string,
+  env: Env,
+): Promise<Array<CustomsItem & { title: string; inventoryItemId: number | null }>> {
+  const result = await env.DB.prepare(
+    `SELECT oi.*, i.ccg_number,
+            CASE
+              WHEN gp.id IS NOT NULL THEN gp.name || ' > ' || p.name || ' > ' || c.name
+              WHEN p.id IS NOT NULL THEN p.name || ' > ' || c.name
+              ELSE c.name
+            END AS category_path,
+            (SELECT SUM(op.gross_cents - op.shipping_charged_cents - op.tax_cents)
+               FROM order_payments op
+              WHERE op.order_id = oi.order_id AND op.inventory_item_id = oi.inventory_item_id
+                AND op.status <> 'refunded') AS paid_item_cents
+     FROM order_items oi
+     LEFT JOIN ccg_inventory_items i ON i.id = oi.inventory_item_id
+     LEFT JOIN ccg_inventory_categories c ON c.id = i.category_id
+     LEFT JOIN ccg_inventory_categories p ON p.id = c.parent_id
+     LEFT JOIN ccg_inventory_categories gp ON gp.id = p.parent_id
+     WHERE oi.order_id = ?
+     ORDER BY oi.rowid`
+  ).bind(orderId).all<Record<string, unknown>>();
+  return (result.results ?? []).map((row: Record<string, unknown>) => {
+    const title = normalizeText(row.item_title_snapshot ?? row.title_snapshot, 'Item');
+    const quantity = Math.max(1, Number(row.quantity || 1) || 1);
+    const paid = Number(row.paid_item_cents);
+    const lineCents = Number(row.subtotal_cents ?? 0) || Number(row.unit_price_cents ?? row.unit_amount_cents ?? 0) * quantity;
+    const guess = guessCustomsFromCategory(
+      normalizeText(row.category_path, ''),
+      title,
+      normalizeText(row.item_condition_snapshot ?? row.condition_snapshot, ''),
+    );
+    return {
+      inventoryItemId: row.inventory_item_id == null ? null : Number(row.inventory_item_id),
+      title,
+      description: guess.description,
+      quantity,
+      valueCents: Number.isFinite(paid) && paid > 0 ? Math.round(paid) : Math.max(0, Math.round(lineCents)),
+      weightOz: 0,
+      hsTariffNumber: guess.hsTariffNumber,
+      originCountry: '',
+    };
+  });
+}
+
+// Validates the customs lines sent with an international quote and works out the export
+// filing line (eel_pfc). Returns an error message string on bad input.
+function parseCustoms(
+  raw: unknown,
+  country: string,
+  parcelWeightOz: number,
+): { items: CustomsItem[]; eelPfc: string } | string {
+  const customs = raw && typeof raw === 'object' ? raw as Record<string, unknown> : null;
+  const rawItems = Array.isArray(customs?.items) ? customs!.items as Array<Record<string, unknown>> : [];
+  if (rawItems.length === 0) return 'Fill in the customs details for each item.';
+  if (rawItems.length > 20) return 'At most 20 customs lines.';
+  const items: CustomsItem[] = [];
+  for (const [index, entry] of rawItems.entries()) {
+    const line = `Customs line ${index + 1}`;
+    const description = normalizeText(entry?.description, '').slice(0, 45);
+    const quantity = Math.round(Number(entry?.quantity));
+    const valueCents = Math.round(Number(entry?.valueCents));
+    const weightOz = Math.round(Number(entry?.weightOz) * 10) / 10;
+    const hsTariffNumber = normalizeText(entry?.hsTariffNumber, '').replace(/[.\s-]/g, '');
+    const originCountry = normalizeText(entry?.originCountry, '').toUpperCase();
+    if (!description) return `${line}: enter a description (e.g. "Used electric guitar").`;
+    if (!Number.isFinite(quantity) || quantity < 1) return `${line}: quantity must be at least 1.`;
+    if (!Number.isFinite(valueCents) || valueCents < 100 || valueCents > 100_000_000) return `${line}: enter the value the buyer paid.`;
+    if (!Number.isFinite(weightOz) || weightOz <= 0) return `${line}: enter a weight.`;
+    if (!/^\d{6,10}$/.test(hsTariffNumber)) return `${line}: the HS code must be 6 to 10 digits.`;
+    if (!/^[A-Z]{2}$/.test(originCountry)) return `${line}: origin must be a 2-letter country code (US, MX, JP, KR, CN, ID…).`;
+    items.push({ description, quantity, valueCents, weightOz, hsTariffNumber, originCountry });
+  }
+  const totalItemOz = items.reduce((sum, item) => sum + item.weightOz, 0);
+  if (totalItemOz > parcelWeightOz + 0.5) return 'The customs item weights add up to more than the package weight.';
+
+  if (country === 'CA') return { items, eelPfc: 'NOEEI 30.36' };
+  const perCode = new Map<string, number>();
+  for (const item of items) perCode.set(item.hsTariffNumber, (perCode.get(item.hsTariffNumber) ?? 0) + item.valueCents);
+  const needsFiling = [...perCode.values()].some((cents) => cents > EEI_THRESHOLD_CENTS);
+  if (!needsFiling) return { items, eelPfc: 'NOEEI 30.37(a)' };
+  const itn = normalizeText(customs?.itn, '').toUpperCase().replace(/^AES\s*/, '').replace(/\s+/g, '');
+  if (!ITN_PATTERN.test(itn)) {
+    return 'Over $2,500 under one HS code: file the export in AESDirect first, then enter its ITN (X followed by 14 digits).';
+  }
+  return { items, eelPfc: `AES ${itn}` };
+}
+
+async function getCustomsSigner(env: Env, fallback: string): Promise<string> {
+  const row = await env.DB.prepare('SELECT customs_signer FROM sys_info ORDER BY id LIMIT 1')
+    .first<{ customs_signer: string | null }>().catch(() => null);
+  return normalizeText(row?.customs_signer, '') || fallback;
+}
+
 type ShipFrom = {
   name: string;
   company: string;
@@ -160,7 +315,20 @@ function mapShipment(row: Record<string, unknown>): Record<string, unknown> {
     channelPushStatus: normalizeText(row.channel_push_status, '') || null,
     channelPushMessage: normalizeText(row.channel_push_message, ''),
     channelPushedAt: normalizeText(row.channel_pushed_at, ''),
+    isInternational: Number(row.is_international || 0) === 1,
+    eelPfc: normalizeText(row.eel_pfc, ''),
+    hasCommercialInvoice: Boolean(commercialInvoiceUrl(row)),
   };
+}
+
+// The commercial invoice EasyPost returned at purchase (UPS / FedEx international), if any.
+function commercialInvoiceUrl(row: Record<string, unknown>): string {
+  try {
+    const forms = JSON.parse(normalizeText(row.forms_json, '[]')) as Array<{ type?: string; url?: string }>;
+    return normalizeText(forms.find((form) => form?.type === 'commercial_invoice')?.url, '');
+  } catch {
+    return '';
+  }
 }
 
 export async function dbGetOrderShippingSummary(
@@ -178,8 +346,29 @@ export async function dbGetOrderShippingSummary(
   const labelCosts = await dbGetOrderLabelCostTotals([orderId], env);
   const isReverb = normalizeText(order.channel, '') === 'reverb';
   const isGx = normalizeText(order.channel, '') === 'gear_exchange';
+  const country = (normalizeText(order.shipping_address_country, '') || 'US').toUpperCase();
+  const international = !shipped && isInternationalCountry(country)
+    ? {
+      country,
+      recipientPhone: normalizeText(order.shipping_phone, '') || normalizeText(order.customer_phone, ''),
+      // Canada is exempt from US export filing; elsewhere it's needed over $2,500 per HS code.
+      exportFilingThresholdCents: country === 'CA' ? null : EEI_THRESHOLD_CENTS,
+      customsItems: await dbGetCustomsDefaults(orderId, env).catch((error) => {
+        logOrderError('shipping.customs_defaults_failed', { orderId, ...describeError(error) });
+        return [];
+      }),
+    }
+    : null;
+  // What the buyer paid for the goods (payments less shipping and tax). The order subtotal is
+  // 0 on marketplace orders, so this is what insurance and the shipping help text go by.
+  const itemValue = await env.DB.prepare(
+    `SELECT COALESCE(SUM(gross_cents - shipping_charged_cents - tax_cents), 0) AS cents
+     FROM order_payments WHERE order_id = ? AND status <> 'refunded'`
+  ).bind(orderId).first<{ cents: number }>().catch(() => null);
   return {
     needsShipping: true,
+    itemValueCents: Math.max(0, Number(itemValue?.cents || 0)),
+    international,
     shipped: Boolean(shipped),
     shipment: shipped ? mapShipment(shipped) : null,
     labelCostCents: labelCosts.get(orderId) ?? 0,
@@ -277,6 +466,27 @@ function parsePackage(body: Record<string, unknown>): { lengthIn: number; widthI
   };
 }
 
+// EasyPost customs_info. Values and weights are line totals; undeliverable parcels come back.
+async function buildCustomsInfo(customs: { items: CustomsItem[]; eelPfc: string }, env: Env, shipFromName: string): Promise<Record<string, unknown>> {
+  return {
+    contents_type: 'merchandise',
+    customs_certify: true,
+    customs_signer: await getCustomsSigner(env, shipFromName),
+    eel_pfc: customs.eelPfc,
+    non_delivery_option: 'return',
+    restriction_type: 'none',
+    customs_items: customs.items.map((item) => ({
+      description: item.description,
+      quantity: item.quantity,
+      value: (item.valueCents / 100).toFixed(2),
+      currency: 'USD',
+      weight: item.weightOz,
+      hs_tariff_number: item.hsTariffNumber,
+      origin_country: item.originCountry,
+    })),
+  };
+}
+
 // POST /api/admin-v2/orders/:id/shipping/quote
 export async function handleAdminV2OrderShippingQuote(request: Request, orderId: string, env: Env): Promise<Response> {
   try {
@@ -302,16 +512,35 @@ export async function handleAdminV2OrderShippingQuote(request: Request, orderId:
     }
 
     const toName = normalizeText(order.shipping_name, '') || normalizeText(order.customer_name, '');
+    const country = (normalizeText(order.shipping_address_country, '') || 'US').toUpperCase();
+    const international = isInternationalCountry(country);
+    const region = normalizeRegionForCountry(
+      country,
+      normalizeText(order.shipping_address_state, ''),
+      normalizeText(order.shipping_address_postal_code, ''),
+    );
+    // Customs needs the buyer's own phone, so international orders never fall back to the
+    // shop's; one typed into the quote dialog is saved onto the order.
+    const typedPhone = normalizeText(body.recipientPhone, '').slice(0, 30);
+    const buyerPhone = typedPhone || normalizeText(order.shipping_phone, '') || normalizeText(order.customer_phone, '');
+    if (international && !buyerPhone) {
+      return reject('shipping.quote', 'International shipments need the buyer\'s phone number for customs. Ask the buyer through Reverb and enter it.', 400, { orderId });
+    }
+    if (typedPhone && typedPhone !== normalizeText(order.shipping_phone, '')) {
+      await env.DB.prepare('UPDATE orders SET shipping_phone = ?, updated_at = ? WHERE id = ?')
+        .bind(typedPhone, new Date().toISOString(), normalizeText(order.id, '')).run();
+    }
     const to = {
       name: toName,
       street1: normalizeText(order.shipping_address_line1, ''),
       street2: normalizeText(order.shipping_address_line2, ''),
       city: normalizeText(order.shipping_address_city, ''),
-      state: normalizeText(order.shipping_address_state, ''),
-      zip: normalizeText(order.shipping_address_postal_code, ''),
-      country: normalizeText(order.shipping_address_country, '') || 'US',
-      // Some UPS/FedEx services require a recipient phone; fall back to the shop's.
-      phone: normalizeText(order.shipping_phone, '') || normalizeText(order.customer_phone, '') || from.phone,
+      state: region.state,
+      zip: region.zip,
+      country,
+      // Some UPS/FedEx services require a recipient phone; domestic falls back to the shop's.
+      phone: buyerPhone || from.phone,
+      ...(international && normalizeText(order.customer_email, '') ? { email: normalizeText(order.customer_email, '') } : {}),
     };
     if (!to.name || !to.street1 || !to.city || !to.state || !to.zip) {
       return reject('shipping.quote', 'The order is missing part of its ship-to name or address.', 400, {
@@ -320,6 +549,12 @@ export async function handleAdminV2OrderShippingQuote(request: Request, orderId:
       });
     }
 
+    let customs: { items: CustomsItem[]; eelPfc: string } | null = null;
+    if (international) {
+      const parsed = parseCustoms(body.customs, country, pkg.weightOz);
+      if (typeof parsed === 'string') return reject('shipping.quote', parsed, 400, { orderId });
+      customs = parsed;
+    }
 
     // Verify the destination first: catches typos and tells us residential vs commercial.
     const verified = await easyPostRequest(config, '/addresses', { address: to, verify: ['delivery'] });
@@ -335,6 +570,10 @@ export async function handleAdminV2OrderShippingQuote(request: Request, orderId:
     const options: Record<string, unknown> = { label_format: 'PDF', label_size: '4x6' };
     if (signature) options.delivery_confirmation = 'SIGNATURE';
     if (shipDate) options.label_date = `${shipDate}T18:00:00Z`;
+    // Print the CCG order number (e.g. CCG-20261130123456-ABC123) on the label itself;
+    // `reference` below is only stored on the shipment, not printed.
+    const orderNumber = normalizeText(order.order_number, '');
+    if (orderNumber) options.print_custom_1 = orderNumber.slice(0, 35);
     const created = await easyPostRequest(config, '/shipments', {
       shipment: {
         to_address: { id: verified.data.id },
@@ -352,6 +591,7 @@ export async function handleAdminV2OrderShippingQuote(request: Request, orderId:
         parcel: { length: pkg.lengthIn, width: pkg.widthIn, height: pkg.heightIn, weight: pkg.weightOz },
         options,
         reference: normalizeText(order.order_number, ''),
+        ...(customs ? { customs_info: await buildCustomsInfo(customs, env, from.name) } : {}),
       },
     });
     if (!created.ok) return jsonResponse({ message: `Getting rates failed: ${created.message}` }, 502);
@@ -375,12 +615,17 @@ export async function handleAdminV2OrderShippingQuote(request: Request, orderId:
       .map((m: any) => `${carrierFamily(normalizeText(m?.carrier, ''))}: ${normalizeText(m?.message, '')}`)
       .filter(Boolean);
 
+    // The customs columns are only written for international shipments, so domestic quotes
+    // keep working on a database without the international migration.
+    const customsColumns = customs ? ', is_international, customs_json, eel_pfc' : '';
+    const customsValues = customs ? ', 1, ?, ?' : '';
+    const customsBinds = customs ? [JSON.stringify({ country, items: customs.items }), customs.eelPfc] : [];
     const insert = await env.DB.prepare(
       `INSERT INTO order_shipments (
          order_id, status, is_test, template_id, length_in, width_in, height_in, weight_oz,
          signature_confirmation, ship_date, easypost_shipment_id, to_address_verified,
-         to_address_residential, verification_message, rates_json
-       ) VALUES (?, 'quoted', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         to_address_residential, verification_message, rates_json${customsColumns}
+       ) VALUES (?, 'quoted', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${customsValues})`
     ).bind(
       normalizeText(order.id, ''),
       config.useTest ? 1 : 0,
@@ -396,6 +641,7 @@ export async function handleAdminV2OrderShippingQuote(request: Request, orderId:
       residential == null ? null : residential ? 1 : 0,
       verificationMessage || null,
       JSON.stringify({ rates, carrierMessages }),
+      ...customsBinds,
     ).run();
 
     return jsonResponse({
@@ -405,6 +651,7 @@ export async function handleAdminV2OrderShippingQuote(request: Request, orderId:
       address: { verified: addressVerified, residential, message: verificationMessage },
       rates,
       carrierMessages,
+      international: customs ? { country, eelPfc: customs.eelPfc } : null,
     });
   } catch (error) {
     logOrderError('shipping.quote.failed', { orderId, ...describeError(error) });
@@ -503,6 +750,12 @@ export async function handleAdminV2OrderShippingBuy(request: Request, orderId: s
       : '';
     const labelUrl = normalizeText(bought.data.postage_label?.label_url, '');
     const now = new Date().toISOString();
+    // International labels come with forms: UPS / FedEx return a commercial invoice to print
+    // and pouch on the box (USPS puts its customs form on the label itself).
+    const isInternational = Number(quote.is_international || 0) === 1;
+    const forms = (Array.isArray(bought.data.forms) ? bought.data.forms : [])
+      .map((form: any) => ({ type: normalizeText(form?.form_type, ''), url: normalizeText(form?.form_url, '') }))
+      .filter((form: { type: string; url: string }) => form.type && form.url);
 
     await env.DB.prepare(
       `UPDATE order_shipments
@@ -515,6 +768,10 @@ export async function handleAdminV2OrderShippingBuy(request: Request, orderId: s
       insuredCents, insuredCents != null ? insuranceCostCents : null,
       labelUrl || null, reratedNote || null, now, now, shipmentId,
     ).run();
+    if (isInternational) {
+      await env.DB.prepare('UPDATE order_shipments SET forms_json = ? WHERE id = ?')
+        .bind(JSON.stringify(forms), shipmentId).run();
+    }
     await dbRecordOrderEvent(normalizeText(order.id, ''), {
       eventType: 'shipment_purchased',
       fromStatus: normalizeText(order.status, ''),
@@ -536,6 +793,7 @@ export async function handleAdminV2OrderShippingBuy(request: Request, orderId: s
         fees: chargedFees.map((fee: any) => ({ type: fee?.type, amount: fee?.amount })),
         trackingCode,
         isTest: config.useTest,
+        ...(isInternational ? { eelPfc: normalizeText(quote.eel_pfc, ''), forms: forms.map((form: { type: string }) => form.type) } : {}),
       }),
     }, env);
 
@@ -555,6 +813,8 @@ export async function handleAdminV2OrderShippingBuy(request: Request, orderId: s
       insuredValueCents: insuredCents,
       insuranceCostCents,
       isTest: config.useTest,
+      isInternational,
+      hasCommercialInvoice: forms.some((form: { type: string }) => form.type === 'commercial_invoice'),
       reverb: reverb && reverb.status !== 'skipped' ? reverb : null,
       gearExchange: gearExchange && gearExchange.status !== 'skipped' ? gearExchange : null,
     });
@@ -753,6 +1013,38 @@ export async function handleAdminV2OrderShippingLabel(orderId: string, env: Env)
   }
 }
 
+// GET /api/admin-v2/orders/:id/shipping/invoice
+// Streams the commercial invoice EasyPost made for an international UPS / FedEx label.
+export async function handleAdminV2OrderShippingInvoice(orderId: string, env: Env): Promise<Response> {
+  try {
+    const shipment = await env.DB.prepare(
+      `SELECT * FROM order_shipments
+       WHERE order_id = ? AND status = 'purchased' AND COALESCE(is_international, 0) = 1
+       ORDER BY id DESC LIMIT 1`
+    ).bind(normalizeText(orderId, '').slice(0, 100)).first<Record<string, unknown>>();
+    const invoiceUrl = shipment ? commercialInvoiceUrl(shipment) : '';
+    if (!shipment || !invoiceUrl) return jsonResponse({ message: 'This order has no commercial invoice to download.' }, 404);
+
+    const file = await fetch(invoiceUrl);
+    if (!file.ok) {
+      logOrderError('shipping.invoice_download_failed', { orderId, shipmentId: shipment.id, status: file.status });
+      return jsonResponse({ message: `Could not fetch the commercial invoice (HTTP ${file.status}).` }, 502);
+    }
+    const tracking = normalizeText(shipment.tracking_code, '').replace(/[^A-Za-z0-9]/g, '') || String(shipment.id);
+    return new Response(file.body, {
+      status: 200,
+      headers: {
+        'content-type': file.headers.get('content-type') || 'application/pdf',
+        'content-disposition': `attachment; filename="commercial-invoice-${tracking}.pdf"`,
+        'cache-control': 'no-store',
+      },
+    });
+  } catch (error) {
+    logOrderError('shipping.invoice_download_failed', { orderId, ...describeError(error) });
+    return jsonResponse({ message: `Downloading the commercial invoice failed: ${error instanceof Error ? error.message : String(error)}` }, 500);
+  }
+}
+
 // ---- Manual tracking -------------------------------------------------------------------
 
 // POST /api/admin-v2/orders/:id/shipping/manual
@@ -852,6 +1144,7 @@ export async function handleAdminV2EasyPostConfig(env: Env): Promise<Response> {
     testKeyConfigured: config.testKeyConfigured,
     prodKeyConfigured: config.prodKeyConfigured,
     shipFrom: config.shipFrom,
+    customsSigner: await getCustomsSigner(env, ''),
   });
 }
 
@@ -884,6 +1177,10 @@ export async function handleAdminV2EasyPostConfigUpdate(request: Request, env: E
       sets.push(`${column} = ?`);
       binds.push(value || null);
     }
+  }
+  if (typeof body.customsSigner === 'string') {
+    sets.push('customs_signer = ?');
+    binds.push(normalizeText(body.customsSigner, '').slice(0, 100) || null);
   }
   if (sets.length === 0) return reject('easypost.config', 'Nothing to update.', 400);
   await env.DB.prepare(

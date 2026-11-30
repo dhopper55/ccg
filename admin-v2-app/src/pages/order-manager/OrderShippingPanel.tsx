@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import {
   Alert,
   Box,
@@ -45,6 +45,28 @@ export type OrderShippingShipment = {
   shippedAt: string;
   channelPushStatus?: 'pushed' | 'failed' | null;
   channelPushMessage?: string;
+  isInternational?: boolean;
+  eelPfc?: string;
+  hasCommercialInvoice?: boolean;
+};
+
+// One customs line (per item) for an international shipment, as prefilled by the worker.
+export type CustomsLine = {
+  title?: string;
+  description: string;
+  quantity: number;
+  valueCents: number;
+  weightOz: number;
+  hsTariffNumber: string;
+  originCountry: string;
+};
+
+export type OrderShippingInternational = {
+  country: string;
+  recipientPhone: string;
+  // Null when the destination is exempt from US export filing (Canada).
+  exportFilingThresholdCents: number | null;
+  customsItems: CustomsLine[];
 };
 
 export type OrderShippingSummary = {
@@ -54,6 +76,9 @@ export type OrderShippingSummary = {
   labelCostCents: number;
   reverb?: { orderNumber: string; applies: boolean } | null;
   gearExchange?: { orderNumber: string; applies: boolean } | null;
+  international?: OrderShippingInternational | null;
+  // What the buyer paid for the goods (less shipping and tax).
+  itemValueCents?: number;
 };
 
 type ChannelPushResult = { status: string; message: string } | null;
@@ -65,7 +90,44 @@ export type OrderShipTo = {
   city?: string;
   state?: string;
   postalCode?: string;
+  country?: string;
 };
+
+function shipToCityLine(shipTo: OrderShipTo): string {
+  if (!shipTo.city) return '';
+  const country = shipTo.country && shipTo.country.toUpperCase() !== 'US' ? ` · ${countryName(shipTo.country)}` : '';
+  return ` · ${shipTo.city}, ${shipTo.state} ${shipTo.postalCode}${country}`;
+}
+
+function countryName(code: string): string {
+  try {
+    return new Intl.DisplayNames(['en'], { type: 'region' }).of(code.toUpperCase()) || code;
+  } catch {
+    return code;
+  }
+}
+
+// Editable copy of a customs line (strings while typing).
+type CustomsDraft = { title: string; description: string; quantity: string; value: string; weightLb: string; hsTariffNumber: string; originCountry: string };
+
+const ITN_PATTERN = /^X\d{14}$/;
+const EXPORT_FILING_THRESHOLD_CENTS = 250_000;
+// Above these, the dialog suggests signature confirmation / insurance.
+const SIGNATURE_SUGGEST_CENTS = 75_000;
+const INSURE_SUGGEST_CENTS = 50_000;
+
+// Small "?" bubble that explains a field or step on hover / tap.
+function HelpTip({ title }: { title: ReactNode }) {
+  return (
+    <Tooltip title={<Box sx={{ fontSize: 13, lineHeight: 1.45 }}>{title}</Box>} arrow placement="top" enterTouchDelay={0} leaveTouchDelay={6000}>
+      <IconButton size="small" sx={{ p: 0.25, color: 'text.secondary' }} aria-label="Help" tabIndex={-1}>
+        <IconifyIcon icon="material-symbols:help-outline-rounded" fontSize={18} />
+      </IconButton>
+    </Tooltip>
+  );
+}
+
+const lbToKg = (oz: number) => Math.round((oz / 35.274) * 10) / 10;
 
 type PackageTemplate = { id: number; name: string; lengthIn: number; widthIn: number; heightIn: number; weightOz: number };
 
@@ -86,6 +148,7 @@ type QuoteResponse = {
   address?: { verified: boolean; residential: boolean | null; message: string };
   rates?: QuoteRate[];
   carrierMessages?: string[];
+  international?: { country: string; eelPfc: string } | null;
 };
 
 const formatCents = (cents: number) => (cents / 100).toLocaleString('en-US', { style: 'currency', currency: 'USD' });
@@ -175,19 +238,20 @@ export default function OrderShippingPanel({
     }
   };
 
-  // Downloads the label PDF (served through CCG, named after the tracking number).
-  const downloadLabel = async () => {
+  // Downloads the label or commercial invoice PDF (served through CCG, named after the tracking number).
+  const downloadLabel = async (kind: 'label' | 'invoice' = 'label') => {
     if (isDownloading) return;
     setIsDownloading(true);
+    const what = kind === 'label' ? 'the label' : 'the commercial invoice';
     try {
-      const response = await fetch(`/api/admin-v2/orders/${encodeURIComponent(orderId)}/shipping/label`, { credentials: 'same-origin' });
+      const response = await fetch(`/api/admin-v2/orders/${encodeURIComponent(orderId)}/shipping/${kind}`, { credentials: 'same-origin' });
       if (!response.ok) {
         const data = (await response.json().catch(() => ({}))) as { message?: string };
-        throw new Error(data.message || 'Unable to download the label.');
+        throw new Error(data.message || `Unable to download ${what}.`);
       }
       const blob = await response.blob();
       const filename = response.headers.get('content-disposition')?.match(/filename="([^"]+)"/)?.[1]
-        || `label-${shipment?.trackingCode || orderId}.pdf`;
+        || `${kind}-${shipment?.trackingCode || orderId}.pdf`;
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
@@ -197,7 +261,7 @@ export default function OrderShippingPanel({
       link.remove();
       URL.revokeObjectURL(url);
     } catch (downloadError) {
-      enqueueSnackbar(downloadError instanceof Error ? downloadError.message : 'Unable to download the label.', { variant: 'error' });
+      enqueueSnackbar(downloadError instanceof Error ? downloadError.message : `Unable to download ${what}.`, { variant: 'error' });
     } finally {
       setIsDownloading(false);
     }
@@ -330,17 +394,48 @@ export default function OrderShippingPanel({
               </Stack>
             )
           ) : null}
-          {shipment.hasLabel ? (
-            <Button
-              variant="outlined"
-              size="small"
-              sx={{ alignSelf: 'flex-start', mt: 0.5 }}
-              disabled={isDownloading}
-              onClick={() => void downloadLabel()}
-              startIcon={isDownloading ? <CircularProgress size={16} color="inherit" /> : <IconifyIcon icon="material-symbols:print-outline-rounded" />}
-            >
-              Print Label
-            </Button>
+          {shipment.isInternational ? (
+            <Stack direction="row" sx={{ gap: 0.75, alignItems: 'center', color: 'text.secondary' }}>
+              <IconifyIcon icon="material-symbols:public" fontSize={18} />
+              <Typography variant="body2">International{shipment.eelPfc ? ` · ${shipment.eelPfc}` : ''}</Typography>
+            </Stack>
+          ) : null}
+          {shipment.hasLabel || shipment.hasCommercialInvoice ? (
+            <Stack direction="row" sx={{ gap: 1, flexWrap: 'wrap', mt: 0.5 }}>
+              {shipment.hasLabel ? (
+                <Button
+                  variant="outlined"
+                  size="small"
+                  disabled={isDownloading}
+                  onClick={() => void downloadLabel('label')}
+                  startIcon={isDownloading ? <CircularProgress size={16} color="inherit" /> : <IconifyIcon icon="material-symbols:print-outline-rounded" />}
+                >
+                  Print Label
+                </Button>
+              ) : null}
+              {shipment.hasCommercialInvoice ? (
+                <Button
+                  variant="outlined"
+                  size="small"
+                  disabled={isDownloading}
+                  onClick={() => void downloadLabel('invoice')}
+                  startIcon={<IconifyIcon icon="material-symbols:description-outline-rounded" />}
+                >
+                  Print Commercial Invoice
+                </Button>
+              ) : null}
+            </Stack>
+          ) : null}
+          {shipment.hasCommercialInvoice ? (
+            <Typography variant="caption" sx={{ color: 'text.secondary' }}>
+              Print 3 copies of the invoice: 2 in a pouch on the box, 1 inside.
+            </Typography>
+          ) : null}
+          {shipment.isInternational && !shipment.isTest ? (
+            <Alert severity="info" sx={{ py: 0.5 }}>
+              Next: drop it off as usual. Customs usually holds an international box 1–5 days, which shows in tracking.
+              The buyer pays any duties, taxes and brokerage fee on delivery; if they refuse it, it comes back to you.
+            </Alert>
           ) : null}
         </Stack>
       ) : (
@@ -356,6 +451,16 @@ export default function OrderShippingPanel({
           <Button variant="outlined" size="small" onClick={() => setManualOpen(true)}>
             Enter tracking
           </Button>
+          {shipping.international ? (
+            <Chip
+              size="small"
+              variant="soft"
+              color="info"
+              icon={<IconifyIcon icon="material-symbols:public" />}
+              label={`Ships to ${countryName(shipping.international.country)} · customs needed`}
+              sx={{ alignSelf: 'center' }}
+            />
+          ) : null}
         </Stack>
       )}
 
@@ -363,7 +468,8 @@ export default function OrderShippingPanel({
         open={quoteOpen}
         orderId={orderId}
         shipTo={shipTo}
-        declaredValueCents={declaredValueCents}
+        declaredValueCents={declaredValueCents || shipping.itemValueCents}
+        international={shipping.international ?? null}
         onClose={() => setQuoteOpen(false)}
         onBought={() => {
           setQuoteOpen(false);
@@ -390,6 +496,7 @@ function QuoteDialog({
   orderId,
   shipTo,
   declaredValueCents,
+  international,
   onClose,
   onBought,
 }: {
@@ -397,6 +504,7 @@ function QuoteDialog({
   orderId: string;
   shipTo: OrderShipTo;
   declaredValueCents?: number;
+  international: OrderShippingInternational | null;
   onClose: () => void;
   onBought: () => void;
 }) {
@@ -423,8 +531,20 @@ function QuoteDialog({
   const [buyError, setBuyError] = useState('');
   const [insure, setInsure] = useState(false);
   const [insuredValue, setInsuredValue] = useState('');
+  const [customs, setCustoms] = useState<CustomsDraft[]>([]);
+  const [recipientPhone, setRecipientPhone] = useState('');
+  const [itn, setItn] = useState('');
 
-  const defaultInsuredValue = declaredValueCents && declaredValueCents > 0 ? (declaredValueCents / 100).toFixed(2) : '';
+  const customsDrafts = (lines: CustomsLine[]): CustomsDraft[] => lines.map((line) => ({
+    title: line.title || '',
+    description: line.description,
+    quantity: String(line.quantity || 1),
+    value: line.valueCents > 0 ? (line.valueCents / 100).toFixed(2) : '',
+    weightLb: '',
+    hsTariffNumber: line.hsTariffNumber,
+    originCountry: line.originCountry,
+  }));
+  const customsValueCents = customs.reduce((sum, line) => sum + Math.round((Number.parseFloat(line.value) || 0) * 100), 0);
   const insuredValueCents = Math.round((Number.parseFloat(insuredValue) || 0) * 100);
   const insuranceReady = !insure || insuredValueCents >= 1;
   const insuranceEstimateCents = insure && insuredValueCents > 0 ? estimateInsuranceCents(insuredValueCents) : 0;
@@ -447,7 +567,13 @@ function QuoteDialog({
     setConfirmOpen(false);
     setBuyError('');
     setInsure(false);
-    setInsuredValue(defaultInsuredValue);
+    const drafts = customsDrafts(international?.customsItems ?? []);
+    setCustoms(drafts);
+    setRecipientPhone(international?.recipientPhone ?? '');
+    setItn('');
+    const draftCents = drafts.reduce((sum, line) => sum + Math.round((Number.parseFloat(line.value) || 0) * 100), 0);
+    const openCents = international ? draftCents : declaredValueCents ?? 0;
+    setInsuredValue(openCents > 0 ? (openCents / 100).toFixed(2) : '');
     fetch('/api/admin-v2/shipping/templates', { credentials: 'same-origin' })
       .then((response) => response.json())
       .then((data: { records?: PackageTemplate[] }) => setTemplates(Array.isArray(data.records) ? data.records : []))
@@ -457,6 +583,41 @@ function QuoteDialog({
   const totalOz = (Number.parseFloat(weightLb) || 0) * 16 + (Number.parseFloat(weightOz) || 0);
   const dims = [lengthIn, widthIn, heightIn].map((value) => Number.parseFloat(value));
   const packageReady = dims.every((value) => Number.isFinite(value) && value > 0) && totalOz > 0;
+
+  // Customs lines as sent to the worker. A blank line weight shares out what's left of the
+  // package weight.
+  const typedOz = customs.reduce((sum, line) => sum + (Number.parseFloat(line.weightLb) || 0) * 16, 0);
+  const blankWeightLines = customs.filter((line) => !(Number.parseFloat(line.weightLb) > 0)).length;
+  const sharedOz = blankWeightLines > 0 ? Math.max(0, totalOz - typedOz) / blankWeightLines : 0;
+  const customsItems = customs.map((line) => ({
+    description: line.description.trim(),
+    quantity: Math.max(1, Math.round(Number(line.quantity) || 1)),
+    valueCents: Math.round((Number.parseFloat(line.value) || 0) * 100),
+    weightOz: Math.round((Number.parseFloat(line.weightLb) > 0 ? Number.parseFloat(line.weightLb) * 16 : sharedOz) * 10) / 10,
+    hsTariffNumber: line.hsTariffNumber.replace(/[.\s-]/g, ''),
+    originCountry: line.originCountry.trim().toUpperCase(),
+  }));
+  const perCodeCents = new Map<string, number>();
+  customsItems.forEach((item) => perCodeCents.set(item.hsTariffNumber, (perCodeCents.get(item.hsTariffNumber) ?? 0) + item.valueCents));
+  const isCanada = international?.country === 'CA';
+  const overFilingThreshold = [...perCodeCents.values()].some((cents) => cents > EXPORT_FILING_THRESHOLD_CENTS);
+  const orderValueCents = international ? customsValueCents : declaredValueCents ?? 0;
+  const needsItn = international?.exportFilingThresholdCents != null
+    && [...perCodeCents.values()].some((cents) => cents > (international.exportFilingThresholdCents ?? Infinity));
+  const itnClean = itn.trim().toUpperCase().replace(/^AES\s*/, '').replace(/\s+/g, '');
+  const customsReady = !international || (
+    recipientPhone.trim().length >= 7
+    && customsItems.length > 0
+    && customsItems.every((item) => item.description && item.valueCents >= 100 && item.weightOz > 0
+      && /^\d{6,10}$/.test(item.hsTariffNumber) && /^[A-Z]{2}$/.test(item.originCountry))
+    && (!needsItn || ITN_PATTERN.test(itnClean))
+  );
+
+  const updateCustoms = (index: number, key: keyof CustomsDraft, value: string) => {
+    setCustoms((current) => current.map((line, lineIndex) => (lineIndex === index ? { ...line, [key]: value } : line)));
+    setQuote(null);
+    setSelectedRateId('');
+  };
 
   // Any change to the package means old rates no longer apply.
   const changed = <T,>(setter: (value: T) => void) => (value: T) => {
@@ -506,7 +667,7 @@ function QuoteDialog({
   };
 
   const getRates = async () => {
-    if (!packageReady || isQuoting) return;
+    if (!packageReady || !customsReady || isQuoting) return;
     setIsQuoting(true);
     setError('');
     setQuote(null);
@@ -520,6 +681,9 @@ function QuoteDialog({
         signatureConfirmation: signature,
         shipDate,
         templateId: templateId ? Number(templateId) : null,
+        ...(international
+          ? { recipientPhone: recipientPhone.trim(), customs: { items: customsItems, itn: needsItn ? itnClean : undefined } }
+          : {}),
       });
       setQuote(data);
       if (data.rates?.[0]) setSelectedRateId(data.rates[0].id);
@@ -586,9 +750,17 @@ function QuoteDialog({
             <Typography variant="body2">{shipTo.name}</Typography>
             <Typography variant="body2" sx={{ color: 'text.secondary' }}>
               {[shipTo.line1, shipTo.line2].filter(Boolean).join(', ')}
-              {shipTo.city ? ` · ${shipTo.city}, ${shipTo.state} ${shipTo.postalCode}` : ''}
+              {shipToCityLine(shipTo)}
             </Typography>
           </Box>
+
+          {international ? (
+            <Alert severity="info" icon={<IconifyIcon icon="material-symbols:public" />}>
+              This is an international shipment to {countryName(international.country)}. Pick the package as usual, then confirm the
+              customs details for each item below; the carrier uses them to clear the box and charge the buyer. The buyer pays any
+              duties, {isCanada ? 'GST/HST' : 'import taxes'} and brokerage fees on delivery.
+            </Alert>
+          ) : null}
 
           <TextField
             select
@@ -648,10 +820,21 @@ function QuoteDialog({
           )}
 
           <Stack direction="row" sx={{ gap: 2, alignItems: 'center', flexWrap: 'wrap' }}>
-            <FormControlLabel
-              control={<Checkbox checked={signature} onChange={(event) => changed(setSignature)(event.target.checked)} />}
-              label="Signature confirmation"
-            />
+            <Stack direction="row" sx={{ alignItems: 'center' }}>
+              <FormControlLabel
+                control={<Checkbox checked={signature} onChange={(event) => changed(setSignature)(event.target.checked)} />}
+                label="Signature confirmation"
+                sx={{ mr: 0.5 }}
+              />
+              <HelpTip
+                title={
+                  <>
+                    The carrier gets a signature at delivery: your proof it arrived if a buyer says it never did. Worth it on expensive items.
+                    {international ? ' USPS international doesn\'t offer it, so checking this leaves USPS out of the rates.' : ''}
+                  </>
+                }
+              />
+            </Stack>
             <TextField
               size="small"
               type="date"
@@ -662,6 +845,180 @@ function QuoteDialog({
               InputLabelProps={{ shrink: true }}
             />
           </Stack>
+          {!signature && !international && orderValueCents >= SIGNATURE_SUGGEST_CENTS ? (
+            <Typography variant="caption" sx={{ color: 'text.secondary', mt: -1.5 }}>
+              This order is worth {formatCents(orderValueCents)}: consider signature confirmation.
+            </Typography>
+          ) : null}
+
+          {international ? (
+            <>
+              <Divider />
+              <Stack direction="column" spacing={2}>
+                <Stack direction="row" sx={{ gap: 1, alignItems: 'center', flexWrap: 'wrap' }}>
+                  <IconifyIcon icon="material-symbols:public" fontSize={20} />
+                  <Typography variant="subtitle2">Customs · {countryName(international.country)}</Typography>
+                  <Chip
+                    size="small"
+                    variant="soft"
+                    color="neutral"
+                    label={international.exportFilingThresholdCents == null ? 'No US export filing needed' : 'Export filing over $2,500 per HS code'}
+                  />
+                </Stack>
+                <TextField
+                  size="small"
+                  label="Buyer phone (required for customs)"
+                  value={recipientPhone}
+                  onChange={(event) => changed(setRecipientPhone)(event.target.value)}
+                  error={recipientPhone.trim().length > 0 && recipientPhone.trim().length < 7}
+                  helperText={recipientPhone.trim() ? 'Saved to the order when you get rates.' : 'Not on the order: ask the buyer through Reverb messages.'}
+                />
+                {customs.length === 0 ? (
+                  <Alert severity="warning">This order has no items to declare. Add the item to the order first.</Alert>
+                ) : null}
+                {customs.map((line, index) => (
+                  <Box key={index} sx={{ p: 1.5, border: 1, borderColor: 'divider', borderRadius: 2 }}>
+                    {line.title ? (
+                      <Typography variant="body2" sx={{ fontWeight: 600, mb: 1.5 }}>{line.title}</Typography>
+                    ) : null}
+                    <Grid container spacing={1.5}>
+                      <Grid size={{ xs: 12 }}>
+                        <TextField
+                          fullWidth
+                          size="small"
+                          label="Customs description"
+                          placeholder="Used electric guitar"
+                          value={line.description}
+                          onChange={(event) => updateCustoms(index, 'description', event.target.value)}
+                          inputProps={{ maxLength: 45 }}
+                          helperText="Plain words, not the listing title"
+                        />
+                      </Grid>
+                      <Grid size={{ xs: 6, sm: 4 }}>
+                        <TextField
+                          fullWidth
+                          size="small"
+                          label="HS code"
+                          value={line.hsTariffNumber}
+                          onChange={(event) => updateCustoms(index, 'hsTariffNumber', event.target.value)}
+                          helperText="920790 electric · 920290 acoustic · 851840 amp · 854370 pedal"
+                          InputProps={{
+                            endAdornment: (
+                              <HelpTip
+                                title="The international tariff code for the item; it sets the duty rate. 920790 electric guitars and basses, 920290 acoustic and other string instruments, 851840 amplifiers, 851822 speaker cabinets, 854370 effects pedals, 420299 cases. Prefilled from the CCG category."
+                              />
+                            ),
+                          }}
+                        />
+                      </Grid>
+                      <Grid size={{ xs: 6, sm: 2 }}>
+                        <TextField
+                          fullWidth
+                          size="small"
+                          label="Made in"
+                          placeholder="US"
+                          value={line.originCountry}
+                          onChange={(event) => updateCustoms(index, 'originCountry', event.target.value.toUpperCase().slice(0, 2))}
+                          helperText="US, MX, JP…"
+                          InputProps={{
+                            endAdornment: (
+                              <HelpTip
+                                title={`Where it was built (neck plate, serial decode, "Made in" label), not where it ships from. It decides the duty rate.${isCanada ? ' US- and Mexican-made gear enters Canada duty-free.' : ''}`}
+                              />
+                            ),
+                          }}
+                        />
+                      </Grid>
+                      <Grid size={{ xs: 6, sm: 3 }}>
+                        <TextField
+                          fullWidth
+                          size="small"
+                          type="number"
+                          label="Value paid"
+                          value={line.value}
+                          onChange={(event) => updateCustoms(index, 'value', event.target.value)}
+                          inputProps={{ min: 1, step: 0.01 }}
+                          InputProps={{
+                            startAdornment: <Typography variant="body2" sx={{ color: 'text.secondary', mr: 0.5 }}>$</Typography>,
+                            endAdornment: (
+                              <HelpTip title="Declare what the buyer actually paid for the item (not shipping). Declaring less is customs fraud, and an insurance claim never pays more than the declared value." />
+                            ),
+                          }}
+                          helperText="Real sale price"
+                        />
+                      </Grid>
+                      <Grid size={{ xs: 6, sm: 3 }}>
+                        <TextField
+                          fullWidth
+                          size="small"
+                          type="number"
+                          label="Weight"
+                          value={line.weightLb}
+                          onChange={(event) => updateCustoms(index, 'weightLb', event.target.value)}
+                          inputProps={{ min: 0, step: 0.1 }}
+                          InputProps={{ endAdornment: <Typography variant="caption" sx={{ color: 'text.secondary', ml: 0.5 }}>lb</Typography> }}
+                          helperText={line.weightLb ? ' ' : 'Blank = package weight'}
+                        />
+                      </Grid>
+                    </Grid>
+                  </Box>
+                ))}
+                {isCanada && overFilingThreshold ? (
+                  <Alert severity="success">
+                    Over $2,500, but no export filing needed. The US requires an export filing (EEI) when one HS code on a shipment is
+                    over $2,500, except for shipments to Canada (15 CFR 30.36). The customs form will say NOEEI 30.36; nothing else to do.
+                  </Alert>
+                ) : null}
+                {needsItn ? (
+                  <Alert severity="warning">
+                    <Typography variant="body2" sx={{ fontWeight: 700, mb: 0.5 }}>
+                      This shipment needs a US export filing before you can get rates.
+                    </Typography>
+                    <Typography variant="body2" sx={{ mb: 1 }}>
+                      One HS code on it is over $2,500, so you must file Electronic Export Information (EEI) in AESDirect and enter the
+                      ITN it gives you below. It takes about 10 minutes:
+                    </Typography>
+                    <Box component="ol" sx={{ m: 0, pl: 2.5, '& li': { mb: 0.5 } }}>
+                      <li>
+                        Sign in at{' '}
+                        <Link href="https://ace.cbp.dhs.gov" target="_blank" rel="noopener noreferrer">ace.cbp.dhs.gov</Link>{' '}
+                        and open AESDirect, then start a new shipment filing.
+                      </li>
+                      <li>You're the USPPI (Coal Creek Guitars, with your EIN). Ultimate consignee: {shipTo.name}, {[shipTo.line1, shipTo.city, shipTo.state, shipTo.postalCode].filter(Boolean).join(', ')}, {countryName(international.country)}. Consignee type: Direct Consumer (an individual buyer).</li>
+                      <li>
+                        One commodity line per item:
+                        <Box component="ul" sx={{ m: 0, pl: 2 }}>
+                          {customsItems.map((item, index) => (
+                            <li key={index}>
+                              {item.description || 'Item'}: 10-digit Schedule B starting {item.hsTariffNumber.slice(0, 6) || '…'}, value{' '}
+                              {formatCents(item.valueCents)}, {lbToKg(item.weightOz)} kg, {item.originCountry === 'US' ? 'D (domestic)' : 'F (foreign)'}, export
+                              information code OS, license code C33 (no license required).
+                            </li>
+                          ))}
+                        </Box>
+                      </li>
+                      <li>Mode of transport: Mail for USPS, Air for UPS / FedEx air services. Filing must be before the box leaves.</li>
+                      <li>Submit. AESDirect returns an ITN (X followed by 14 digits). Enter it below and keep the filing for 5 years.</li>
+                    </Box>
+                    <Link href="https://www.census.gov/foreign-trade/schedules/b/index.html" target="_blank" rel="noopener noreferrer" variant="body2">
+                      Look up Schedule B numbers
+                    </Link>
+                  </Alert>
+                ) : null}
+                {needsItn ? (
+                  <TextField
+                    size="small"
+                    label="AES ITN"
+                    placeholder="X20261130123456"
+                    value={itn}
+                    onChange={(event) => changed(setItn)(event.target.value)}
+                    error={itn.trim().length > 0 && !ITN_PATTERN.test(itnClean)}
+                    helperText="Over $2,500 under one HS code: file the export in AESDirect first, then enter the ITN it gives you."
+                  />
+                ) : null}
+              </Stack>
+            </>
+          ) : null}
 
           {quote ? (
             <>
@@ -674,7 +1031,12 @@ function QuoteDialog({
                 ) : null}
               </Stack>
               {quote.address && !quote.address.verified ? (
-                <Alert severity="warning">Address not confirmed: {quote.address.message}</Alert>
+                <Alert severity="warning">
+                  Address not confirmed: {quote.address.message}
+                  {international
+                    ? ' International addresses often can\'t be confirmed. Check it against the Reverb order before buying.'
+                    : ' Check it against the order (or ask the buyer) before buying; a wrong address can mean a return or a lost box.'}
+                </Alert>
               ) : null}
               {(quote.rates ?? []).length === 0 ? (
                 <Alert severity="info">No rates came back for this package.</Alert>
@@ -714,6 +1076,13 @@ function QuoteDialog({
                   ))}
                 </Stack>
               )}
+              {international && (quote.rates ?? []).length > 0 ? (
+                <Alert severity="info" icon={<IconifyIcon icon="material-symbols:payments-outline-rounded" />}>
+                  {isCanada
+                    ? 'USPS hands the box to Canada Post, which charges the buyer a small flat handling fee plus taxes. UPS and FedEx add a brokerage fee on top of duties and taxes, often $50–100+ on expensive gear, and buyers sometimes refuse delivery over it.'
+                    : 'USPS hands the box to the local postal service, which charges the buyer a small handling fee plus taxes. UPS and FedEx add a brokerage fee on top of duties and taxes, and buyers sometimes refuse delivery over it.'}
+                </Alert>
+              ) : null}
               {(quote.carrierMessages ?? []).length > 0 ? (
                 <Alert severity="info">
                   Some carriers didn't quote: {(quote.carrierMessages ?? []).join(' · ')}
@@ -742,7 +1111,7 @@ function QuoteDialog({
           <Button
             variant="contained"
             onClick={() => void getRates()}
-            disabled={!packageReady || isQuoting}
+            disabled={!packageReady || !customsReady || isQuoting}
             startIcon={isQuoting ? <CircularProgress size={16} color="inherit" /> : undefined}
           >
             {isQuoting ? 'Getting rates…' : 'Get rates'}
@@ -793,15 +1162,45 @@ function QuoteDialog({
                 <Typography variant="body2">{shipTo.name}</Typography>
                 <Typography variant="body2" sx={{ color: 'text.secondary' }}>
                   {[shipTo.line1, shipTo.line2].filter(Boolean).join(', ')}
-                  {shipTo.city ? ` · ${shipTo.city}, ${shipTo.state} ${shipTo.postalCode}` : ''}
+                  {shipToCityLine(shipTo)}
                 </Typography>
               </Box>
+              {quote?.international ? (
+                <Alert severity="info">
+                  Before you buy: no Brazilian rosewood or ivory parts (they need CITES permits to export), remove any lithium batteries,
+                  and check the customs values match the sale.
+                </Alert>
+              ) : null}
+              {quote?.international ? (
+                <Box>
+                  <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600, textTransform: 'uppercase', letterSpacing: 0.5 }}>
+                    Customs
+                  </Typography>
+                  <Typography variant="body2">
+                    {customsItems.length} item{customsItems.length === 1 ? '' : 's'} declared at {formatCents(customsValueCents)} · {quote.international.eelPfc}
+                  </Typography>
+                  {selectedRate.carrier !== 'USPS' ? (
+                    <Typography variant="caption" sx={{ color: 'text.secondary' }}>
+                      {selectedRate.carrier} needs a printed commercial invoice; it appears next to the label after buying.
+                    </Typography>
+                  ) : null}
+                </Box>
+              ) : null}
               <Divider />
               <Box>
-                <FormControlLabel
-                  control={<Checkbox checked={insure} onChange={(event) => setInsure(event.target.checked)} disabled={isBuying} />}
-                  label="Insure this shipment"
-                />
+                <Stack direction="row" sx={{ alignItems: 'center' }}>
+                  <FormControlLabel
+                    control={<Checkbox checked={insure} onChange={(event) => setInsure(event.target.checked)} disabled={isBuying} />}
+                    label="Insure this shipment"
+                    sx={{ mr: 0.5 }}
+                  />
+                  <HelpTip title="EasyPost insurance covers loss and damage up to the insured value, for about 1% of it. Insure the full sale price. Without it, carriers usually cover only $100. If a box arrives damaged, the buyer should keep the item and packaging and take photos for the claim." />
+                </Stack>
+                {!insure && orderValueCents >= INSURE_SUGGEST_CENTS ? (
+                  <Typography variant="caption" sx={{ display: 'block', color: 'warning.main' }}>
+                    This order is worth {formatCents(orderValueCents)} and isn't insured.
+                  </Typography>
+                ) : null}
                 {insure ? (
                   <Stack direction="row" sx={{ gap: 1.5, alignItems: 'center', mt: 1 }}>
                     <TextField

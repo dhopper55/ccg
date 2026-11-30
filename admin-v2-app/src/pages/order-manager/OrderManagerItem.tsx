@@ -978,6 +978,7 @@ const OrderManagerItem = () => {
                   city: order.customer.shippingAddressCity,
                   state: order.customer.shippingAddressState,
                   postalCode: order.customer.shippingAddressPostalCode,
+                  country: order.customer.shippingAddressCountry,
                 }}
                 onChanged={() => void loadOrder({ silent: true })}
               />

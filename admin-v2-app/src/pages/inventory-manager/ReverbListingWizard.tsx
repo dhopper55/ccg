@@ -80,6 +80,9 @@ const ReverbListingWizard = ({ open, itemId, ccgCondition, allowShipping, fixedS
   const [flatRateAmount, setFlatRateAmount] = useState('');
   const [safeShipping, setSafeShipping] = useState(false);
   const [publish, setPublish] = useState(true);
+  const [finalSale, setFinalSale] = useState(false);
+  const [shipsToCanada, setShipsToCanada] = useState(false);
+  const [canadaAmount, setCanadaAmount] = useState('');
   const [categories, setCategories] = useState<ReverbCategoryOption[]>([]);
   const [category, setCategory] = useState<ReverbCategoryOption | null>(null);
   const [categorySource, setCategorySource] = useState<string | null>(null);
@@ -102,6 +105,9 @@ const ReverbListingWizard = ({ open, itemId, ccgCondition, allowShipping, fixedS
     setFlatRateAmount(hasFlatRate ? String(fixedShippingAmount) : '');
     setSafeShipping(false);
     setPublish(true);
+    setFinalSale(false);
+    setShipsToCanada(false);
+    setCanadaAmount('');
     setShippingProfileId('');
     setIsSubmitting(false);
     setErrorMessage(null);
@@ -140,12 +146,19 @@ const ReverbListingWizard = ({ open, itemId, ccgCondition, allowShipping, fixedS
   }, [open, itemId, ccgCondition, allowShipping, fixedShippingAmount]);
 
   const flatAmount = shippingMethod === 'flat' ? toPositiveAmount(flatRateAmount) : null;
+  // Flat/free listings carry their own Canada rate ($0 allowed); calculated ones use the profile's.
+  const canadaNeedsAmount = shipsToCanada && shippingMethod !== 'calculated';
+  const parsedCanada = Number.parseFloat(canadaAmount);
+  const canadaShippingAmount = canadaNeedsAmount && canadaAmount.trim() !== '' && Number.isFinite(parsedCanada) && parsedCanada >= 0
+    ? Math.round(parsedCanada * 100) / 100
+    : null;
 
   const isValid = Boolean(conditionUuid)
     && Boolean(category)
     && dropPriceIn2Weeks !== null
     && (shippingMethod !== 'flat' || flatAmount != null)
-    && (shippingMethod !== 'calculated' || Boolean(shippingProfileId));
+    && (shippingMethod !== 'calculated' || Boolean(shippingProfileId))
+    && (!canadaNeedsAmount || canadaShippingAmount != null);
 
   const handleList = async () => {
     if (!isValid || isSubmitting) return;
@@ -166,6 +179,9 @@ const ReverbListingWizard = ({ open, itemId, ccgCondition, allowShipping, fixedS
           shippingProfileId: shippingMethod === 'calculated' ? shippingProfileId : null,
           safeShipping,
           publish,
+          finalSale,
+          shipsToCanada,
+          canadaShippingAmount,
           categoryUuid: category?.uuid ?? null,
           saveCategoryDefault: true,
         }),
@@ -297,6 +313,48 @@ const ReverbListingWizard = ({ open, itemId, ccgCondition, allowShipping, fixedS
                   <MenuItem key={profile.id} value={profile.id}>{profile.name}</MenuItem>
                 ))}
               </TextField>
+            ) : null}
+          </Box>
+
+          <Box>
+            <FormControlLabel
+              control={<Checkbox checked={shipsToCanada} onChange={(event) => setShipsToCanada(event.target.checked)} />}
+              label="Ship to Canada"
+            />
+            {shipsToCanada && shippingMethod !== 'calculated' ? (
+              <TextField
+                label="Canada shipping ($)"
+                type="number"
+                size="small"
+                value={canadaAmount}
+                onChange={(event) => setCanadaAmount(event.target.value)}
+                inputProps={{ min: 0, step: 0.01 }}
+                helperText="Quote a guitar box to Canada in EasyPost first"
+                sx={{ display: 'block', mt: 0.5, width: 260 }}
+              />
+            ) : null}
+            {shipsToCanada && shippingMethod === 'calculated' ? (
+              <Typography variant="caption" sx={{ display: 'block', color: 'text.secondary' }}>
+                Canada's rate comes from the shipping profile: make sure it includes Canada on reverb.com.
+              </Typography>
+            ) : null}
+            {shipsToCanada ? (
+              <Typography variant="caption" sx={{ display: 'block', color: 'text.secondary' }}>
+                Adds a note that Canadian buyers pay duties, GST/HST and brokerage on delivery.
+              </Typography>
+            ) : null}
+          </Box>
+
+          <Box>
+            <FormControlLabel
+              control={<Checkbox checked={finalSale} onChange={(event) => setFinalSale(event.target.checked)} />}
+              label="All sales final (no returns)"
+            />
+            {finalSale ? (
+              <Typography variant="caption" sx={{ display: 'block', color: 'text.secondary' }}>
+                Adds an "All sales are final" note to the Reverb description. Reverb's buyer protection
+                still covers items not as described.
+              </Typography>
             ) : null}
           </Box>
 

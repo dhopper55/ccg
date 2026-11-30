@@ -29,6 +29,8 @@ import {
   buildReverbListingUpdatePayload,
   buildReverbShippingPayload,
   fetchReverbShippingMode,
+  dbGetReverbListingOptions,
+  dbSaveReverbListingOptions,
   createReverbListing,
   updateReverbListing,
   endReverbListing,
@@ -287,6 +289,8 @@ export async function handleInventoryUpdate(request: Request, path: string, env:
       || (allowShipping && Number(c.fixedShippingAmount ?? 0) !== fixedShippingAmount);
 
     if (reverbFieldsChanged || reverbShippingChanged) {
+      // Final-sale / Canada choices from the listing wizard, re-applied so a sync keeps them.
+      const reverbOptions = await dbGetReverbListingOptions(recordId, env);
       const reverbImageUrls = imageUrls
         .map((url) => toReverbFetchableImageUrl(url, env))
         .filter((url): url is string => Boolean(url));
@@ -301,7 +305,7 @@ export async function handleInventoryUpdate(request: Request, path: string, env:
         yearRange,
         finish,
         quantity,
-      });
+      }, reverbOptions);
       // Shipping follows CCG's Allow Shipping / Shipping Price on flat-rate and free listings;
       // carrier-calculated (shipping profile) listings keep Reverb's rates.
       if (reverbShippingChanged) {
@@ -311,7 +315,11 @@ export async function handleInventoryUpdate(request: Request, path: string, env:
           return jsonResponse({ message: `Unable to sync shipping to Reverb: ${shippingMode.message}` }, status);
         }
         if (shippingMode.mode === 'manual') {
-          updatePayload.shipping = buildReverbShippingPayload(allowShipping, fixedShippingAmount);
+          updatePayload.shipping = buildReverbShippingPayload(
+            allowShipping,
+            fixedShippingAmount,
+            reverbOptions?.shipsToCanada ? reverbOptions.canadaShippingCents : null,
+          );
         }
       }
       const updateResult = await updateReverbListing(String(reverbListingIdForSync), updatePayload, env);
@@ -1039,6 +1047,11 @@ export async function handleInventoryReverbAdd(request: Request, path: string, e
   }
 
   const saved = await dbSetInventoryReverbListingId(recordId, result.listingId, env);
+  const optionsSaved = await dbSaveReverbListingOptions(recordId, {
+    finalSale: wizard.value?.finalSale ?? false,
+    shipsToCanada: wizard.value?.shipsToCanada ?? false,
+    canadaShippingCents: wizard.value?.canadaShippingAmount == null ? null : Math.round(wizard.value.canadaShippingAmount * 100),
+  }, env);
   const ccgCategoryId = channelCategoryFor(record).ccgCategoryId;
   if (categoryMatch.source === 'explicit' && ccgCategoryId && toBooleanInput(body.saveCategoryDefault, true)) {
     await dbSetCcgCategoryReverbDefault(ccgCategoryId, categoryMatch.uuid, env);
@@ -1059,6 +1072,9 @@ export async function handleInventoryReverbAdd(request: Request, path: string, e
     reverbListingId: result.listingId,
     webUrl: result.webUrl,
     photosSent: imageUrls.length,
+    // The listing is live either way; without the saved options a later Save Changes sync
+    // would drop the final-sale note / Canada rate.
+    ...(optionsSaved ? {} : { warning: 'Listed, but the final-sale / Canada choices were not saved in CCG (run d1-add-international-shipping.sql). Editing the item may remove them from Reverb.' }),
   });
 }
 

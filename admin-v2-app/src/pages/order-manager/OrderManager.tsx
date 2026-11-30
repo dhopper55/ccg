@@ -135,7 +135,8 @@ const OrderManager = () => {
       matchesFilter(order.listingsUpdated, listingsUpdatedFilter) &&
       matchesFilter(order.settled, settledFilter) &&
       matchesFilter(order.moneyAccounted, moneyAccountedFilter) &&
-      (!shipStatusFilter || order.shipStatus === shipStatusFilter),
+      (!shipStatusFilter ||
+        (order.paymentStatus !== 'expired' && order.shipStatus === shipStatusFilter)),
     );
   }, [listingsUpdatedFilter, moneyAccountedFilter, orders, settledFilter, shipStatusFilter]);
 
@@ -225,7 +226,8 @@ const OrderManager = () => {
         width: 110,
         align: 'center',
         headerAlign: 'center',
-        renderCell: (params) => <ShipStatusIcon status={params.row.shipStatus} />,
+        renderCell: (params) =>
+          params.row.paymentStatus === 'expired' ? null : <ShipStatusIcon status={params.row.shipStatus} />,
       },
       {
         field: 'paymentStatus',

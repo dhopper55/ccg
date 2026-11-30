@@ -190,6 +190,7 @@ import {
   handleAdminV2OrderShippingManual,
   handleAdminV2OrderShippingBuy,
   handleAdminV2OrderShippingLabel,
+  handleAdminV2OrderShippingInvoice,
   handleAdminV2OrderShippingReverbPush,
   handleAdminV2OrderShippingGxPush,
   handleAdminV2ShippingTemplates,
@@ -947,6 +948,12 @@ export default {
     const adminV2OrderLabelMatch = path.match(/^\/api\/admin-v2\/orders\/([^/]+)\/shipping\/label$/);
     if (adminV2OrderLabelMatch && request.method === 'GET') {
       const response = await handleAdminV2OrderShippingLabel(decodeURIComponent(adminV2OrderLabelMatch[1]), env);
+      return withCors(response, request, env);
+    }
+
+    const adminV2OrderInvoiceMatch = path.match(/^\/api\/admin-v2\/orders\/([^/]+)\/shipping\/invoice$/);
+    if (adminV2OrderInvoiceMatch && request.method === 'GET') {
+      const response = await handleAdminV2OrderShippingInvoice(decodeURIComponent(adminV2OrderInvoiceMatch[1]), env);
       return withCors(response, request, env);
     }
 
