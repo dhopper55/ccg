@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Avatar,
+  Badge,
   Box,
   Chip,
   ChipOwnProps,
@@ -20,6 +20,8 @@ import IconifyIcon from 'components/base/IconifyIcon';
 import DataGridPagination from 'components/pagination/DataGridPagination';
 import PageBreadcrumb from 'components/sections/common/PageBreadcrumb';
 import StyledTextField from 'components/styled/StyledTextField';
+
+type ShipStatus = 'pickup' | 'needs_shipment' | 'shipped';
 
 type AdminOrderSummary = {
   id: string;
@@ -42,6 +44,39 @@ type AdminOrderSummary = {
   feeCents: number | null;
   netCents: number | null;
   payoutStatus: 'pending' | 'received' | null;
+  items: Array<{ title: string; imageUrl: string }>;
+  shipStatus: ShipStatus;
+};
+
+const SHIP_STATUS_LABEL: Record<ShipStatus, string> = {
+  pickup: 'In-store / pickup',
+  needs_shipment: 'Needs shipment',
+  shipped: 'Shipped',
+};
+
+const ShipStatusIcon = ({ status }: { status: ShipStatus }) => {
+  let icon;
+  if (status === 'pickup') {
+    icon = <IconifyIcon icon="material-symbols:home-outline-rounded" sx={{ fontSize: 24, color: 'text.disabled' }} />;
+  } else if (status === 'shipped') {
+    icon = <IconifyIcon icon="material-symbols:local-shipping-outline-rounded" sx={{ fontSize: 24, color: 'success.main' }} />;
+  } else {
+    icon = (
+      <Badge
+        badgeContent="!"
+        color="error"
+        overlap="circular"
+        sx={{ '& .MuiBadge-badge': { fontWeight: 800, minWidth: 16, height: 16, fontSize: 11, p: 0 } }}
+      >
+        <IconifyIcon icon="material-symbols:package-2-outline" sx={{ fontSize: 24, color: 'error.main' }} />
+      </Badge>
+    );
+  }
+  return (
+    <Tooltip title={SHIP_STATUS_LABEL[status]}>
+      <Box sx={{ display: 'inline-flex', alignItems: 'center' }}>{icon}</Box>
+    </Tooltip>
+  );
 };
 
 type OrdersResponse = {
@@ -63,13 +98,6 @@ const getPaymentStatusBadgeColor = (value: string): ChipOwnProps['color'] => {
   }
 };
 
-const paymentIcon = (provider: string) =>
-  provider === 'cash'
-    ? 'material-symbols:payments-outline-rounded'
-    : provider === 'manual'
-      ? 'material-symbols:edit-note-outline-rounded'
-      : 'material-symbols:credit-card-outline';
-
 const OrderManager = () => {
   const { currencyFormat } = useNumberFormat();
   const [orders, setOrders] = useState<AdminOrderSummary[]>([]);
@@ -77,6 +105,7 @@ const OrderManager = () => {
   const [listingsUpdatedFilter, setListingsUpdatedFilter] = useState('');
   const [settledFilter, setSettledFilter] = useState('');
   const [moneyAccountedFilter, setMoneyAccountedFilter] = useState('');
+  const [shipStatusFilter, setShipStatusFilter] = useState('');
 
   const loadOrders = useCallback(async () => {
     setIsLoading(true);
@@ -105,9 +134,10 @@ const OrderManager = () => {
     return orders.filter((order) =>
       matchesFilter(order.listingsUpdated, listingsUpdatedFilter) &&
       matchesFilter(order.settled, settledFilter) &&
-      matchesFilter(order.moneyAccounted, moneyAccountedFilter),
+      matchesFilter(order.moneyAccounted, moneyAccountedFilter) &&
+      (!shipStatusFilter || order.shipStatus === shipStatusFilter),
     );
-  }, [listingsUpdatedFilter, moneyAccountedFilter, orders, settledFilter]);
+  }, [listingsUpdatedFilter, moneyAccountedFilter, orders, settledFilter, shipStatusFilter]);
 
   const columns: GridColDef<AdminOrderSummary>[] = useMemo(
     () => [
@@ -142,46 +172,60 @@ const OrderManager = () => {
         headerName: 'Items',
         minWidth: 220,
         flex: 1,
-        renderCell: (params) => (
-          <Tooltip title={params.row.itemTitle}>
-            <Typography variant="body2" noWrap>
-              {params.row.itemTitle || '—'}
-            </Typography>
-          </Tooltip>
-        ),
-      },
-      {
-        field: 'customerName',
-        headerName: 'Customer',
-        width: 120,
-        align: 'center',
-        headerAlign: 'center',
         renderCell: (params) => {
-          const tooltipLines = [
-            params.row.customerName,
-            params.row.customerEmail,
-          ].filter(Boolean);
+          const items = params.row.items ?? [];
           return (
-            <Tooltip title={tooltipLines.join('\n')}>
-              <Avatar sx={{ width: 32, height: 32, mx: 'auto' }}>
-                {params.row.customerName.charAt(0)}
-              </Avatar>
-            </Tooltip>
+            <Stack sx={{ alignItems: 'center', gap: 1, height: 1, minWidth: 0 }}>
+              {items.length > 0 ? (
+                <Stack sx={{ gap: 0.5, flexShrink: 0 }}>
+                  {items.map((item, index) => (
+                    <Tooltip key={index} title={item.title}>
+                      {item.imageUrl ? (
+                        <Box
+                          component="img"
+                          src={item.imageUrl}
+                          alt={item.title}
+                          loading="lazy"
+                          sx={{ width: 32, height: 32, borderRadius: 1, objectFit: 'cover', bgcolor: 'background.elevation2' }}
+                        />
+                      ) : (
+                        <Box
+                          sx={{
+                            width: 32,
+                            height: 32,
+                            borderRadius: 1,
+                            bgcolor: 'background.elevation2',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                          }}
+                        >
+                          <IconifyIcon icon="material-symbols:image-outline" sx={{ fontSize: 16, color: 'text.disabled' }} />
+                        </Box>
+                      )}
+                    </Tooltip>
+                  ))}
+                </Stack>
+              ) : null}
+              <Tooltip title={params.row.itemTitle}>
+                <Typography variant="caption" noWrap sx={{ color: 'text.secondary', minWidth: 0 }}>
+                  {params.row.itemTitle || '—'}
+                  {params.row.itemCount > items.length && items.length > 0
+                    ? ` +${params.row.itemCount - items.length} more`
+                    : ''}
+                </Typography>
+              </Tooltip>
+            </Stack>
           );
         },
       },
       {
-        field: 'checkoutProvider',
-        headerName: 'Payment',
-        minWidth: 132,
-        renderCell: (params) => (
-          <Stack sx={{ alignItems: 'center', gap: 1 }}>
-            <IconifyIcon icon={paymentIcon(params.row.checkoutProvider)} sx={{ fontSize: 22 }} />
-            <Typography variant="body2" sx={{ textTransform: 'capitalize' }}>
-              {params.row.checkoutProvider || 'stripe'}
-            </Typography>
-          </Stack>
-        ),
+        field: 'shipStatus',
+        headerName: 'Ship Status',
+        width: 110,
+        align: 'center',
+        headerAlign: 'center',
+        renderCell: (params) => <ShipStatusIcon status={params.row.shipStatus} />,
       },
       {
         field: 'paymentStatus',
@@ -214,19 +258,6 @@ const OrderManager = () => {
         minWidth: 120,
         renderCell: (params) => (params.row.netCents == null ? '—' : <strong>{currencyFormat(params.row.netCents / 100)}</strong>),
       },
-      {
-        field: 'payoutStatus',
-        headerName: 'Payout',
-        minWidth: 120,
-        renderCell: (params) => (params.row.payoutStatus ? (
-          <Chip
-            label={params.row.payoutStatus}
-            variant="soft"
-            color={params.row.payoutStatus === 'received' ? 'success' : 'warning'}
-            sx={{ textTransform: 'capitalize' }}
-          />
-        ) : '—'),
-      },
     ],
     [currencyFormat],
   );
@@ -251,6 +282,19 @@ const OrderManager = () => {
         <Typography variant="h4">Order Manager</Typography>
         </Stack>
         <Stack sx={{ gap: 1.5, flexWrap: 'wrap', justifyContent: { md: 'flex-end' } }}>
+          <StyledTextField
+            select
+            size="small"
+            label="Ship Status"
+            value={shipStatusFilter}
+            onChange={(event) => setShipStatusFilter(event.target.value)}
+            sx={filterSx}
+          >
+            <MenuItem value="">Any</MenuItem>
+            <MenuItem value="pickup">In-store</MenuItem>
+            <MenuItem value="needs_shipment">Needs shipment</MenuItem>
+            <MenuItem value="shipped">Shipped</MenuItem>
+          </StyledTextField>
           <OrderStatusFilter
             label="Listings Updated"
             value={listingsUpdatedFilter}
@@ -293,6 +337,16 @@ const OrderManager = () => {
   );
 };
 
+const filterSx = {
+  minWidth: 154,
+  '& .MuiInputBase-input': {
+    fontSize: 13,
+  },
+  '& .MuiInputLabel-root': {
+    fontSize: 13,
+  },
+};
+
 const OrderStatusFilter = ({
   label,
   value,
@@ -308,15 +362,7 @@ const OrderStatusFilter = ({
     label={label}
     value={value}
     onChange={(event) => onChange(event.target.value)}
-    sx={{
-      minWidth: 154,
-      '& .MuiInputBase-input': {
-        fontSize: 13,
-      },
-      '& .MuiInputLabel-root': {
-        fontSize: 13,
-      },
-    }}
+    sx={filterSx}
   >
     <MenuItem value="">Any</MenuItem>
     <MenuItem value="yes">Yes</MenuItem>

@@ -4,7 +4,7 @@ import { jsonResponse } from '../utils/misc.js';
 import { formatSystemCurrency } from '../utils/money.js';
 
 import {
-  dbCountOrderItems,
+  dbListOrderItemPreviews,
   dbGetOrderReceipt,
   dbListOrderEvents,
   dbCalculateOrderCostBasis,
@@ -21,7 +21,7 @@ import { toBooleanInput } from '../utils/misc.js';
 import { parseCurrencyAmount } from '../utils/money.js';
 import { createStripeFeeAdjustedRefund } from './refund.js';
 import { dbGetOrderPaymentTotals, dbListOrderPayments, logOrderError, describeError } from './manual.js';
-import { dbGetOrderLabelCostTotals, dbGetOrderShippingSummary } from './shipping.js';
+import { dbGetOrderLabelCostTotals, dbGetOrderShippingSummary, dbGetShippedOrderIds, orderNeedsShipping } from './shipping.js';
 import { resolveOrderStripeCustomer, resolveStripePaymentMethodLabel, fetchStripeCheckoutSession } from './stripe.js';
 import { getStripeRuntimeConfig, getStripeRuntimeConfigForLivemode } from '../system/runtime.js';
 
@@ -104,7 +104,8 @@ export async function handleAdminV2Orders(request: Request, env: Env): Promise<R
 
   const records = result.results ?? [];
   const orderIds = records.map((row) => normalizeText(row.id, '')).filter(Boolean);
-  const itemCounts = await dbCountOrderItems(orderIds, env);
+  const itemPreviews = await dbListOrderItemPreviews(orderIds, env);
+  const shippedIds = await dbGetShippedOrderIds(orderIds, env);
   const paymentTotals = await dbGetOrderPaymentTotals(orderIds, env);
   const labelCosts = await dbGetOrderLabelCostTotals(orderIds, env);
   const enriched = await Promise.all(records.map(async (row) => {
@@ -112,8 +113,11 @@ export async function handleAdminV2Orders(request: Request, env: Env): Promise<R
     const orderId = normalizeText(row.id, '');
     const payments = paymentTotals.get(orderId);
     return {
-      ...mapAdminOrderSummary(row, itemCounts.get(orderId) || 0, stripeCustomer),
+      ...mapAdminOrderSummary(row, itemPreviews.get(orderId)?.count || 0, stripeCustomer),
       channel: normalizeText(row.channel, ''),
+      items: itemPreviews.get(orderId)?.items ?? [],
+      // pickup = in-store / local pickup; needs_shipment = no label yet; shipped = has tracking.
+      shipStatus: !orderNeedsShipping(row) ? 'pickup' : shippedIds.has(orderId) ? 'shipped' : 'needs_shipment',
       // Orders from before payments were tracked have no payment rows: net/fees unknown.
       grossCents: payments ? payments.grossCents : null,
       feeCents: payments ? payments.feeCents : null,

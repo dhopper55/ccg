@@ -581,6 +581,14 @@ export async function endReverbListing(
       data = null;
     }
     const message = extractReverbErrorMessage(data) || text.slice(0, 500) || `Reverb rejected ending the listing (HTTP ${response.status}).`;
+    // Reverb refuses to end or delete a listing it has suspended. It will never be live
+    // again, so treat it as gone and let the caller clear the local link — the item can
+    // then be relisted on Reverb as a fresh listing.
+    const draftDeleteText = await draftDelete.text().catch(() => '');
+    if (/suspend/i.test(`${message} ${text} ${draftDeleteText}`)) {
+      console.warn('Reverb listing is suspended; treating end as success', { listingId, status: response.status, message });
+      return { ok: true };
+    }
     console.error('Reverb end listing failed', { listingId, status: response.status, message });
     return { ok: false, message, status: response.status };
   }

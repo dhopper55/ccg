@@ -115,7 +115,7 @@ async function easyPostRequest(
 
 // ---- Order shipping state --------------------------------------------------------------
 
-function orderNeedsShipping(order: Record<string, unknown>): boolean {
+export function orderNeedsShipping(order: Record<string, unknown>): boolean {
   return normalizeText(order.fulfillment_type, '') === 'ship' || Number(order.shipping_address_required || 0) === 1;
 }
 
@@ -200,6 +200,25 @@ export async function dbGetOrderShippingSummary(
       }
       : null,
   };
+}
+
+// Order ids (of those given) that have a shipment with a tracking number: i.e. shipped.
+export async function dbGetShippedOrderIds(orderIds: string[], env: Env): Promise<Set<string>> {
+  const shipped = new Set<string>();
+  if (orderIds.length === 0) return shipped;
+  try {
+    const result = await env.DB.prepare(
+      `SELECT DISTINCT order_id
+       FROM order_shipments
+       WHERE order_id IN (${orderIds.map(() => '?').join(', ')})
+         AND status IN (${SHIPPED_STATUSES.map(() => '?').join(', ')})
+         AND COALESCE(tracking_code, '') <> ''`
+    ).bind(...orderIds, ...SHIPPED_STATUSES).all<Record<string, unknown>>();
+    for (const row of result.results ?? []) shipped.add(normalizeText(row.order_id, ''));
+  } catch (error) {
+    logOrderError('shipping.shipped_ids_failed', { orderCount: orderIds.length, ...describeError(error) });
+  }
+  return shipped;
 }
 
 // Label costs (bought here or entered manually) come off each order's net payout.

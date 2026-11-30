@@ -40,6 +40,45 @@ export async function dbCountOrderItems(orderIds: string[], env: Env): Promise<M
   return counts;
 }
 
+// For the orders list: item count plus the first few items (title + thumbnail) per order.
+export async function dbListOrderItemPreviews(
+  orderIds: string[],
+  env: Env,
+  perOrder = 3,
+): Promise<Map<string, { count: number; items: Array<{ title: string; imageUrl: string }> }>> {
+  const previews = new Map<string, { count: number; items: Array<{ title: string; imageUrl: string }> }>();
+  if (orderIds.length === 0) return previews;
+  try {
+    const placeholders = orderIds.map(() => '?').join(', ');
+    const result = await env.DB.prepare(
+      `SELECT oi.*, i.image_url AS inventory_image_url, i.sale_title AS inventory_sale_title, i.title AS inventory_title
+       FROM order_items oi
+       LEFT JOIN ccg_inventory_items i ON i.id = oi.inventory_item_id
+       WHERE oi.order_id IN (${placeholders})
+       ORDER BY oi.order_id, oi.rowid`
+    ).bind(...orderIds).all<Record<string, unknown>>();
+    for (const row of result.results ?? []) {
+      const id = normalizeText(row.order_id, '');
+      if (!id) continue;
+      const entry = previews.get(id) ?? { count: 0, items: [] };
+      entry.count += 1;
+      if (entry.items.length < perOrder) {
+        entry.items.push({
+          title: normalizeText(row.item_title_snapshot ?? row.inventory_sale_title ?? row.inventory_title, 'Item'),
+          imageUrl: toPublicShopImageUrl(
+            row.image_url_snapshot ?? row.item_image_url_snapshot ?? row.inventory_image_url,
+            'thumb',
+          ) || '',
+        });
+      }
+      previews.set(id, entry);
+    }
+  } catch (error) {
+    console.warn('Order item preview lookup failed', { error });
+  }
+  return previews;
+}
+
 export async function dbListOrderEvents(orderId: string, env: Env): Promise<Array<Record<string, unknown>>> {
   try {
     const result = await env.DB.prepare(
