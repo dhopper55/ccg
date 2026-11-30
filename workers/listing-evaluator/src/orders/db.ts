@@ -597,6 +597,7 @@ export async function dbGetOrderReceipt(orderId: string, env: Env): Promise<Reco
   ).bind(orderId).first<Record<string, unknown>>();
   if (!order) return null;
   const splitTender = await dbGetOrderSplitTender(orderId, order, env);
+  const shippingLabel = await orderShippingLabel(orderId, order, env);
 
   const itemRows = await env.DB.prepare(
     'SELECT * FROM order_items WHERE order_id = ?'
@@ -679,7 +680,7 @@ export async function dbGetOrderReceipt(orderId: string, env: Env): Promise<Reco
     stripePaymentIntentId: normalizeText(order.stripe_payment_intent_id, ''),
     subtotalCents: Number(order.subtotal_cents ?? 0) || 0,
     shippingStatus: normalizeText(order.shipping_status, 'in_store'),
-    shippingLabel: normalizeText(order.shipping_label, Number(order.shipping_cents ?? 0) > 0 ? '$6.00' : 'IN-STORE'),
+    shippingLabel,
     shippingCents: Number(order.shipping_cents ?? 0) || 0,
     shippingTaxCents: Number(order.shipping_tax_cents ?? 0) || 0,
     taxCents: Number(order.tax_cents ?? 0) || 0,
@@ -692,6 +693,23 @@ export async function dbGetOrderReceipt(orderId: string, env: Env): Promise<Reco
     paidAt: normalizeText(order.paid_at, ''),
     items,
   };
+}
+
+// "Shipping cost" on the order page. Checkout orders store their own label. Marketplace and
+// manual orders that ship store none, so show the shipping the buyer paid (from their
+// payment rows) instead of falling through to "IN-STORE".
+async function orderShippingLabel(orderId: string, order: Record<string, unknown>, env: Env): Promise<string> {
+  const stored = normalizeText(order.shipping_label, '');
+  if (stored) return stored;
+  const ships = normalizeText(order.fulfillment_type, '') === 'ship' || Number(order.shipping_address_required || 0) === 1;
+  if (!ships) return Number(order.shipping_cents ?? 0) > 0 ? '$6.00' : 'IN-STORE';
+  const paid = await env.DB.prepare(
+    `SELECT COALESCE(SUM(shipping_charged_cents), 0) AS cents FROM order_payments WHERE order_id = ? AND status <> 'refunded'`
+  ).bind(orderId).first<{ cents: number }>().catch(() => null);
+  const cents = Number(paid?.cents || 0) || Number(order.shipping_cents ?? 0) || 0;
+  return cents > 0
+    ? (cents / 100).toLocaleString('en-US', { style: 'currency', currency: 'USD' })
+    : 'Free shipping';
 }
 
 async function dbGetOrderSplitTender(
