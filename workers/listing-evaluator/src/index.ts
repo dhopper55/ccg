@@ -73,6 +73,8 @@ import {
   handleInventoryUpdate,
   handleInventoryDelete,
   handleInventoryReverbAdd,
+  handleInventoryReverbShippingGet,
+  handleInventoryReverbShippingUpdate,
   handleInventoryReverbRemove,
   handleInventoryReverbForceClear,
   handleInventoryFbAdd,
@@ -1428,6 +1430,16 @@ export default {
 
     if (path.endsWith('/gx-remove') && path.startsWith('/api/inventory/') && request.method === 'POST') {
       const response = await handleInventoryGxRemove(request, path, env);
+      return withCors(response, request, env);
+    }
+
+    if (path.endsWith('/reverb-shipping') && path.startsWith('/api/inventory/') && request.method === 'GET') {
+      const response = await handleInventoryReverbShippingGet(request, path, env);
+      return withCors(response, request, env);
+    }
+
+    if (path.endsWith('/reverb-shipping') && path.startsWith('/api/inventory/') && request.method === 'POST') {
+      const response = await handleInventoryReverbShippingUpdate(request, path, env);
       return withCors(response, request, env);
     }
 

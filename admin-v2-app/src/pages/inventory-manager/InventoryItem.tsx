@@ -50,6 +50,7 @@ import ClaudeQueueBar from 'components/common/ClaudeQueueBar';
 import { useEvalFocusPing } from 'lib/evalConnector';
 import { formatOrderNumber } from 'lib/utils';
 import ReverbListingWizard from './ReverbListingWizard';
+import ReverbShippingDialog from './ReverbShippingDialog';
 import GxListingWizard from './GxListingWizard';
 import { getGxListingUrl, gxStatusLabel } from 'lib/gearExchange';
 import SoldOrderDialog, { type SoldOrderDialogItem } from './SoldOrderDialog';
@@ -1501,6 +1502,7 @@ const InventoryItem = () => {
   const [isFindingNextEval, setIsFindingNextEval] = useState(false);
   const [noEvalDialogOpen, setNoEvalDialogOpen] = useState(false);
   const [reverbWizardOpen, setReverbWizardOpen] = useState(false);
+  const [reverbShippingOpen, setReverbShippingOpen] = useState(false);
   const [gxListing, setGxListing] = useState<GxListingInfo | null>(null);
   const [gxWizardOpen, setGxWizardOpen] = useState(false);
   const [isGxActionPending, setIsGxActionPending] = useState(false);
@@ -4474,6 +4476,17 @@ const InventoryItem = () => {
                           </Button>
                         </span>
                       </Tooltip>
+                      {mode === 'edit' && form.reverbListingId ? (
+                        <Button
+                          size="small"
+                          variant="outlined"
+                          color="warning"
+                          onClick={() => setReverbShippingOpen(true)}
+                          startIcon={<Box component="img" src="/images/reverb-icon.svg" alt="" sx={{ width: 16, height: 16 }} />}
+                        >
+                          Reverb Shipping
+                        </Button>
+                      ) : null}
                       <Tooltip title={mode !== 'edit' ? 'Save the item first before listing it on Gear Exchange.' : (gxListing?.lastError ? `Last GX error: ${gxListing.lastError}` : '')}>
                         <span>
                           <Button
@@ -5636,6 +5649,9 @@ const InventoryItem = () => {
           onClose={() => setReverbWizardOpen(false)}
           onListed={handleReverbListed}
         />
+      ) : null}
+      {editId ? (
+        <ReverbShippingDialog open={reverbShippingOpen} itemId={editId} onClose={() => setReverbShippingOpen(false)} />
       ) : null}
       {editId ? (
         <GxListingWizard

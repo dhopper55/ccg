@@ -29,6 +29,8 @@ import {
   buildReverbListingUpdatePayload,
   buildReverbShippingPayload,
   fetchReverbShippingMode,
+  fetchReverbListingShipping,
+  toReverbDescriptionWithNotes,
   dbGetReverbListingOptions,
   dbSaveReverbListingOptions,
   createReverbListing,
@@ -1282,6 +1284,121 @@ export async function handleInventoryReverbDebug(_request: Request, path: string
     status: response.status,
     headers: { 'content-type': 'application/json' },
   });
+}
+
+// ---- Edit Reverb shipping on a live listing -----------------------------------------------
+// GET  /api/inventory/:id/reverb-shipping  -> the listing's current shipping + saved options
+// POST /api/inventory/:id/reverb-shipping  { mode: 'profile' | 'flat', profileId?, shipsToCanada,
+//        canadaShippingAmount?, finalSale }
+// Updates the live listing in place (keeps its watchers and history). Flat mode always uses
+// CCG's own Allow Shipping / Shipping Price for the US rate, so CCG stays the one place that
+// price is set; Canada and the description notes come from this dialog and are saved so later
+// Save Changes syncs keep them.
+
+function inventoryIdFromPath(path: string, action: string): string {
+  const parts = path.split('/').filter(Boolean);
+  const index = parts.indexOf(action);
+  return index > 0 ? parts[index - 1] : '';
+}
+
+export async function handleInventoryReverbShippingGet(_request: Request, path: string, env: Env): Promise<Response> {
+  const recordId = inventoryIdFromPath(path, 'reverb-shipping');
+  if (!recordId) return jsonResponse({ message: 'Missing inventory ID.' }, 400);
+  const current = await dbGetInventoryItem(recordId, env) as Record<string, unknown> | null;
+  if (!current) return jsonResponse({ message: 'Inventory item not found.' }, 404);
+  const listingId = normalizeText(current.reverbListingId, '');
+  if (!listingId) return jsonResponse({ message: 'Item is not listed on Reverb.' }, 400);
+
+  const [live, profiles, options] = await Promise.all([
+    fetchReverbListingShipping(listingId, env),
+    fetchReverbShippingProfiles(env).catch(() => []),
+    dbGetReverbListingOptions(recordId, env),
+  ]);
+  if (!live.ok) {
+    const status = live.status >= 400 && live.status < 600 ? live.status : 502;
+    return jsonResponse({ message: live.message }, status);
+  }
+  const usRate = live.shipping.rates.find((rate) => rate.regionCode === 'US_CON');
+  const caRate = live.shipping.rates.find((rate) => rate.regionCode === 'CA');
+  const calculated = Boolean(live.shipping.profileId) || live.shipping.rates.some((rate) => rate.calculated);
+  return jsonResponse({
+    ok: true,
+    listingId,
+    mode: calculated ? 'profile' : (live.shipping.rates.length > 0 ? 'flat' : 'local'),
+    profileId: live.shipping.profileId,
+    usRateCents: usRate?.amountCents ?? null,
+    canadaRateCents: caRate?.amountCents ?? null,
+    otherRegions: live.shipping.rates.map((rate) => rate.regionCode).filter((code) => code && code !== 'US_CON' && code !== 'CA'),
+    profiles,
+    options: options ?? { finalSale: false, shipsToCanada: false, canadaShippingCents: null },
+    ccg: {
+      allowShipping: Boolean(current.allowShipping),
+      shippingPrice: Number(current.fixedShippingAmount ?? 0) || 0,
+    },
+  });
+}
+
+export async function handleInventoryReverbShippingUpdate(request: Request, path: string, env: Env): Promise<Response> {
+  const recordId = inventoryIdFromPath(path, 'reverb-shipping');
+  if (!recordId) return jsonResponse({ message: 'Missing inventory ID.' }, 400);
+  let body: Record<string, unknown> = {};
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({ message: 'Invalid JSON payload.' }, 400);
+  }
+  const current = await dbGetInventoryItem(recordId, env) as Record<string, unknown> | null;
+  if (!current) return jsonResponse({ message: 'Inventory item not found.' }, 404);
+  const listingId = normalizeText(current.reverbListingId, '');
+  if (!listingId) return jsonResponse({ message: 'Item is not listed on Reverb.' }, 400);
+
+  const mode = normalizeText(body.mode, '');
+  if (mode !== 'profile' && mode !== 'flat') return jsonResponse({ message: 'Choose a shipping profile or flat rate.' }, 400);
+  const finalSale = toBooleanInput(body.finalSale, false);
+  const shipsToCanada = toBooleanInput(body.shipsToCanada, false);
+
+  const payload: Record<string, unknown> = {};
+  let canadaShippingCents: number | null = null;
+  if (mode === 'profile') {
+    const profileId = normalizeText(body.profileId, '');
+    if (!profileId) return jsonResponse({ message: 'Choose a shipping profile.' }, 400);
+    payload.shipping_profile_id = profileId;
+  } else {
+    const allowShipping = Boolean(current.allowShipping);
+    if (!allowShipping) {
+      return jsonResponse({ message: 'Turn on Allow Shipping (and set the Shipping Price) on the item first; flat rates use it for the US.' }, 400);
+    }
+    if (shipsToCanada) {
+      const amount = parseCurrencyAmount(body.canadaShippingAmount);
+      if (amount == null || amount < 0) return jsonResponse({ message: 'Enter the Canada shipping amount.' }, 400);
+      canadaShippingCents = Math.round(amount * 100);
+    }
+    payload.shipping = buildReverbShippingPayload(true, Number(current.fixedShippingAmount ?? 0) || 0, canadaShippingCents);
+    // Leaving a profile for flat rates: clear the profile so Reverb uses the rates sent.
+    const live = await fetchReverbListingShipping(listingId, env);
+    if (live.ok && live.shipping.profileId) payload.shipping_profile_id = null;
+  }
+  payload.description = toReverbDescriptionWithNotes(normalizeText(current.saleDescription, ''), { finalSale, shipsToCanada });
+
+  const result = await updateReverbListing(listingId, payload, env);
+  if (!result.ok) {
+    const status = result.status >= 400 && result.status < 600 ? result.status : 502;
+    return jsonResponse({ message: `Reverb didn't accept the change: ${result.message}` }, status);
+  }
+
+  const saved = await dbSaveReverbListingOptions(recordId, { finalSale, shipsToCanada, canadaShippingCents }, env);
+  // Read it back so the dialog can confirm what Reverb actually has now.
+  const after = await fetchReverbListingShipping(listingId, env);
+  const nowProfile = after.ok ? after.shipping.profileId : null;
+  const warnings: string[] = [];
+  if (!saved) warnings.push('Reverb was updated, but CCG could not save these choices; a later Save Changes may drop them.');
+  if (after.ok && mode === 'profile' && nowProfile !== normalizeText(body.profileId, '')) {
+    warnings.push('Reverb accepted the update but the listing still shows a different shipping profile. Check it on reverb.com.');
+  }
+  if (after.ok && mode === 'flat' && nowProfile) {
+    warnings.push('Reverb kept the listing on its shipping profile, so the flat rates may not apply. Check it on reverb.com.');
+  }
+  return jsonResponse({ ok: true, warning: warnings.join(' ') || null });
 }
 
 export async function handleReverbShippingProfiles(_request: Request, env: Env): Promise<Response> {

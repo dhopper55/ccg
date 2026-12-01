@@ -498,6 +498,48 @@ export async function fetchReverbShippingMode(
   return { ok: true, mode: calculated ? 'calculated' : 'manual' };
 }
 
+// The listing's live shipping as Reverb has it: a shipping profile, or its own region rates.
+export type ReverbListingShipping = {
+  profileId: string | null;
+  local: boolean;
+  rates: Array<{ regionCode: string; amountCents: number | null; calculated: boolean }>;
+};
+
+export async function fetchReverbListingShipping(
+  listingId: string,
+  env: Env,
+): Promise<{ ok: true; shipping: ReverbListingShipping } | { ok: false; message: string; status: number }> {
+  const response = await fetch(`${REVERB_SEARCH_API_URL}/${encodeURIComponent(listingId)}`, {
+    method: 'GET',
+    headers: reverbRequestHeaders(env),
+  });
+  if (!response.ok) {
+    return { ok: false, status: response.status, message: `Couldn't read the listing's shipping from Reverb (HTTP ${response.status}).` };
+  }
+  const data = await response.json() as {
+    shipping_profile_id?: unknown;
+    shipping_profile?: { id?: unknown };
+    shipping?: { local?: unknown; rates?: Array<{ region_code?: unknown; rate?: { amount?: unknown }; carrier_calculated?: unknown }> };
+  };
+  const rawProfile = data.shipping_profile_id ?? data.shipping_profile?.id;
+  const rates = (Array.isArray(data.shipping?.rates) ? data.shipping!.rates! : []).map((rate) => {
+    const amount = Number.parseFloat(String(rate?.rate?.amount ?? ''));
+    return {
+      regionCode: normalizeText(rate?.region_code, ''),
+      amountCents: Number.isFinite(amount) ? Math.round(amount * 100) : null,
+      calculated: rate?.carrier_calculated === true,
+    };
+  });
+  return {
+    ok: true,
+    shipping: {
+      profileId: rawProfile != null && rawProfile !== '' ? String(rawProfile) : null,
+      local: data.shipping?.local === true,
+      rates,
+    },
+  };
+}
+
 /** Flat/free listings: CCG's Allow Shipping + Shipping Price ($0 = free). Off = local pickup only.
  *  A saved Canada rate (from the listing wizard) is resent so a sync doesn't drop Canada. */
 export function buildReverbShippingPayload(
