@@ -145,6 +145,7 @@ async function recordGxSale(
             else warnings.push(`The Reverb listing is still live — end it by hand: ${ended.message}`);
           }
           if (normalizeText(item.fbListingId, '')) warnings.push('The FBM listing is still live — mark it sold on Facebook.');
+          if (normalizeText((item as { clListingId?: unknown }).clListingId, '')) warnings.push('The Craigslist post is still live — delete it on Craigslist.');
         }
       }
     }

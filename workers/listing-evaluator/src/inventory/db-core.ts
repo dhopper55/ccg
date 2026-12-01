@@ -26,13 +26,14 @@ export function normalizeInventoryQueue(input: unknown): string {
 }
 
 export type InventoryTriState = 'all' | 'yes' | 'no';
-export type InventorySalesChannelFilter = '' | 'ccg_only' | 'ccg_fbm' | 'ccg_reverb' | 'ccg_fbm_reverb' | 'on_gx' | 'not_ccg' | 'not_for_sale';
+export type InventorySalesChannelFilter = '' | 'ccg_only' | 'ccg_fbm' | 'ccg_reverb' | 'ccg_fbm_reverb' | 'on_gx' | 'on_cl' | 'not_ccg' | 'not_for_sale';
 const INVENTORY_SALES_CHANNEL_FILTERS = new Set<InventorySalesChannelFilter>([
   'ccg_only',
   'ccg_fbm',
   'ccg_reverb',
   'ccg_fbm_reverb',
   'on_gx',
+  'on_cl',
   'not_ccg',
   'not_for_sale',
 ]);
@@ -189,12 +190,17 @@ export function inventoryFilterClause(filters: Pick<InventoryListFilters, 'categ
   const onReverbSql = 'COALESCE(i.sales_channel_reverb, 0) = 1';
   // System-managed: mirrors whether a Gear Exchange listing is linked (ccg_inventory_gx_listings).
   const onGxSql = 'COALESCE(i.sales_channel_gear_exchange, 0) = 1';
+  // A Craigslist post id (on the addtl table) is the source of truth, like fb_listing_id.
+  const onClSql = "EXISTS (SELECT 1 FROM ccg_inventory_items_addtl a WHERE a.inventory_item_id = i.id AND TRIM(COALESCE(a.cl_listing_id, '')) <> '')";
   switch (filters.salesChannel) {
     case 'ccg_only':
-      clauses.push(`COALESCE(i.is_active, 0) = 1 AND COALESCE(i.for_sale, 0) = 1 AND ${onCcgSql} AND NOT (${onReverbSql}) AND NOT (${onFbmSql}) AND NOT (${onGxSql})`);
+      clauses.push(`COALESCE(i.is_active, 0) = 1 AND COALESCE(i.for_sale, 0) = 1 AND ${onCcgSql} AND NOT (${onReverbSql}) AND NOT (${onFbmSql}) AND NOT (${onGxSql}) AND NOT (${onClSql})`);
       break;
     case 'on_gx':
       clauses.push(`COALESCE(i.is_active, 0) = 1 AND ${onGxSql}`);
+      break;
+    case 'on_cl':
+      clauses.push(`COALESCE(i.is_active, 0) = 1 AND ${onClSql}`);
       break;
     case 'ccg_fbm':
       clauses.push(`COALESCE(i.is_active, 0) = 1 AND COALESCE(i.for_sale, 0) = 1 AND ${onCcgSql} AND ${onFbmSql} AND NOT (${onReverbSql})`);
@@ -206,7 +212,7 @@ export function inventoryFilterClause(filters: Pick<InventoryListFilters, 'categ
       clauses.push(`COALESCE(i.is_active, 0) = 1 AND COALESCE(i.for_sale, 0) = 1 AND ${onCcgSql} AND ${onFbmSql} AND ${onReverbSql}`);
       break;
     case 'not_ccg':
-      clauses.push(`COALESCE(i.is_active, 0) = 1 AND COALESCE(i.for_sale, 0) = 1 AND NOT (${onCcgSql}) AND (${onReverbSql} OR ${onFbmSql} OR ${onGxSql})`);
+      clauses.push(`COALESCE(i.is_active, 0) = 1 AND COALESCE(i.for_sale, 0) = 1 AND NOT (${onCcgSql}) AND (${onReverbSql} OR ${onFbmSql} OR ${onGxSql} OR ${onClSql})`);
       break;
     case 'not_for_sale':
       clauses.push('COALESCE(i.is_active, 0) = 1 AND COALESCE(i.for_sale, 0) = 0');
@@ -265,6 +271,10 @@ export function mapInventoryRow(
     fixedShippingAmount: addtlMap?.get(row.id)?.fixed_shipping_amount ?? 0,
     metaStore: Boolean(addtlMap?.get(row.id)?.meta_store),
     fbGroups: Number(addtlMap?.get(row.id)?.fb_groups ?? 4),
+    clListingId: addtlMap?.get(row.id)?.cl_listing_id || null,
+    clPostType: addtlMap?.get(row.id)?.cl_post_type || null,
+    clPostedAt: addtlMap?.get(row.id)?.cl_posted_at || null,
+    clSyncState: addtlMap?.get(row.id)?.cl_sync_state || null,
     salesTaxIncluded: Boolean(row.sales_tax_included),
     saleDescription: row.sale_description || '',
     barcode: row.barcode || '',
@@ -576,6 +586,10 @@ export async function dbGetInventoryItem(recordId: string, env: Env): Promise<Re
     fixedShippingAmount: addtl?.fixed_shipping_amount ?? 0,
     metaStore: Boolean(addtl?.meta_store),
     fbGroups: Number(addtl?.fb_groups ?? 4),
+    clListingId: addtl?.cl_listing_id || null,
+    clPostType: addtl?.cl_post_type || null,
+    clPostedAt: addtl?.cl_posted_at || null,
+    clSyncState: addtl?.cl_sync_state || null,
     salesTaxIncluded: Boolean(row.sales_tax_included),
     saleDescription: row.sale_description || '',
     clearance: Boolean(row.clearance),

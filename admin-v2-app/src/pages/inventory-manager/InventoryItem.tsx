@@ -136,10 +136,12 @@ type InventoryItemRecord = {
   onlyInStore?: boolean;
   metaStore?: boolean;
   salesChannelCcg?: boolean;
-  salesChannelCl?: boolean;
   salesChannelReverb?: boolean;
   reverbListingId?: string | null;
   fbListingId?: string | null;
+  clListingId?: string | null;
+  clPostType?: 'owner' | 'dealer' | null;
+  clPostedAt?: string | null;
   salesChannelGearExchange?: boolean;
   gxListing?: GxListingInfo | null;
   salesChannelOfferUp?: boolean;
@@ -291,10 +293,12 @@ type FormState = {
   onlyInStore: boolean;
   metaStore: boolean;
   salesChannelCcg: boolean;
-  salesChannelCl: boolean;
   salesChannelReverb: boolean;
   reverbListingId: string | null;
   fbListingId: string;
+  clListingId: string;
+  clPostType: '' | 'owner' | 'dealer';
+  clPostedAt: string;
   salesChannelGearExchange: boolean;
   salesChannelOfferUp: boolean;
   salesChannelEbay: boolean;
@@ -510,10 +514,12 @@ const DEFAULT_FORM: FormState = {
   onlyInStore: false,
   metaStore: false,
   salesChannelCcg: false,
-  salesChannelCl: false,
   salesChannelReverb: false,
   reverbListingId: null,
   fbListingId: '',
+  clListingId: '',
+  clPostType: '',
+  clPostedAt: '',
   salesChannelGearExchange: false,
   salesChannelOfferUp: false,
   salesChannelEbay: false,
@@ -1024,6 +1030,44 @@ function getFbmListingUrl(fbListingId: string): string | null {
   if (!value) return null;
   if (/^https?:\/\//i.test(value)) return value;
   return `https://www.facebook.com/marketplace/item/${encodeURIComponent(value)}/`;
+}
+
+// Craigslist post ids are numeric; a bare id resolves through this classic-format link
+// (Craigslist 301s it to the post). A pasted link is opened as-is until the save turns it
+// into the id.
+function getClListingUrl(clListingId: string): string | null {
+  const value = clListingId.trim();
+  if (!value) return null;
+  if (/^https?:\/\//i.test(value)) return value;
+  if (!/^\d+$/.test(value)) return null;
+  return `https://denver.craigslist.org/msg/d/x/${value}.html`;
+}
+
+function ClListingLink({ clListingId }: { clListingId: string }) {
+  const url = getClListingUrl(clListingId);
+  if (!url) return null;
+  return (
+    <Tooltip title="Open Craigslist post">
+      <IconButton
+        size="small"
+        component="a"
+        href={url}
+        target="_blank"
+        rel="noopener noreferrer"
+        aria-label="Open Craigslist post"
+      >
+        <Box component="img" src="/images/cl.png" alt="" sx={{ width: 20, height: 20 }} />
+      </IconButton>
+    </Tooltip>
+  );
+}
+
+function formatClPostedAge(postedYmd: string): string {
+  const posted = new Date(`${postedYmd.slice(0, 10)}T00:00:00`);
+  if (Number.isNaN(posted.getTime())) return '';
+  const days = Math.floor((new Date(`${todayYmd()}T00:00:00`).getTime() - posted.getTime()) / 86_400_000);
+  if (days <= 0) return 'Posted today';
+  return days === 1 ? 'Posted 1 day ago' : `Posted ${days} days ago`;
 }
 
 function FbmListingLink({ fbListingId }: { fbListingId: string }) {
@@ -1787,10 +1831,12 @@ const InventoryItem = () => {
             onlyInStore: Boolean(record.onlyInStore),
             metaStore: Boolean(record.metaStore),
             salesChannelCcg: Boolean(record.salesChannelCcg),
-            salesChannelCl: Boolean(record.salesChannelCl),
             salesChannelReverb: Boolean(record.reverbListingId),
             reverbListingId: record.reverbListingId || null,
             fbListingId: record.fbListingId || '',
+            clListingId: record.clListingId || '',
+            clPostType: record.clPostType || '',
+            clPostedAt: (record.clPostedAt || '').slice(0, 10),
             salesChannelGearExchange: Boolean(record.salesChannelGearExchange),
             salesChannelOfferUp: Boolean(record.salesChannelOfferUp),
             salesChannelEbay: Boolean(record.salesChannelEbay),
@@ -1924,10 +1970,12 @@ const InventoryItem = () => {
             onlyInStore: Boolean(record.onlyInStore),
             metaStore: false,
             salesChannelCcg: Boolean(record.forSale || record.salesChannelCcg),
-            salesChannelCl: Boolean(record.salesChannelCl),
             salesChannelReverb: false,
             reverbListingId: null,
             fbListingId: '',
+            clListingId: '',
+            clPostType: '',
+            clPostedAt: '',
             salesChannelGearExchange: Boolean(record.salesChannelGearExchange),
             salesChannelOfferUp: Boolean(record.salesChannelOfferUp),
             salesChannelEbay: Boolean(record.salesChannelEbay),
@@ -2303,8 +2351,10 @@ const InventoryItem = () => {
     onlyInStore: form.onlyInStore,
     metaStore: form.metaStore,
     salesChannelCcg: form.salesChannelCcg,
-    salesChannelCl: form.salesChannelCl,
     fbListingId: form.fbListingId.trim() || null,
+    clListingId: form.clListingId.trim() || null,
+    clPostType: form.clListingId.trim() ? form.clPostType || null : null,
+    clPostedAt: form.clListingId.trim() ? form.clPostedAt || null : null,
     // salesChannelReverb is intentionally omitted: it's system-managed, driven by
     // reverbListingId via the Add to Reverb / Delete From Reverb action.
     salesChannelGearExchange: form.salesChannelGearExchange,
@@ -2663,10 +2713,10 @@ const InventoryItem = () => {
 
   const handleSubmitWithSoldCheck = () => {
     if (isSubmitting) return;
-    // If toggling sold on for the first time, confirm first. An active FBM
-    // listing has to be marked sold on Facebook before we clear it here.
+    // If toggling sold on for the first time, confirm first. An active FBM listing or
+    // Craigslist post has to be ended there before we clear the link here.
     if (form.isSold && !wasSoldOnLoad) {
-      if (form.fbListingId.trim() && isFullQuantitySale) {
+      if ((form.fbListingId.trim() || form.clListingId.trim()) && isFullQuantitySale) {
         setFbmSoldWarningOpen(true);
       } else {
         setSoldConfirmOpen(true);
@@ -2755,9 +2805,9 @@ const InventoryItem = () => {
           ...createSavePayload(images),
           // CCG Eval: lets the server refuse this save if Claude updated the item after it loaded.
           ...(editId ? { claudeGuardSince: claudeGuardSinceRef.current } : {}),
-          // Selling the last unit ends the FBM listing (confirmed via the FBM warning dialog);
-          // a partial-quantity sale leaves it up for the remaining stock.
-          ...(form.isSold && !wasSoldOnLoad && isFullQuantitySale ? { fbListingId: null } : {}),
+          // Selling the last unit ends the FBM listing and Craigslist post (confirmed via the
+          // warning dialog); a partial-quantity sale leaves them up for the remaining stock.
+          ...(form.isSold && !wasSoldOnLoad && isFullQuantitySale ? { fbListingId: null, clListingId: null } : {}),
         }),
         credentials: 'same-origin',
       });
@@ -2924,7 +2974,7 @@ const InventoryItem = () => {
   const hasAiAnalysis = analysisHtmlToText(form.aiAnalysisText).trim() !== '';
   const activeChannelLabels = [
     form.salesChannelCcg ? 'CCG' : null,
-    form.salesChannelCl ? 'CL' : null,
+    form.clListingId.trim() ? 'CL' : null,
     form.fbListingId.trim() ? 'FBM' : null,
     form.salesChannelReverb ? 'Reverb' : null,
     gxListing ? 'GX' : null,
@@ -4358,7 +4408,6 @@ const InventoryItem = () => {
                       </Typography>
                       <Stack direction="row" sx={{ gap: 1, flexWrap: 'wrap', alignItems: 'center' }}>
                         <FlagChip label="CCG" checked={form.salesChannelCcg} onChange={(next) => setField('salesChannelCcg', next)} />
-                        <FlagChip label="CL" checked={form.salesChannelCl} onChange={(next) => setField('salesChannelCl', next)} />
                         <FlagChip label="Meta Store" checked={form.metaStore} onChange={(next) => setField('metaStore', next)} />
                         <FlagChip
                           label="OfferUp"
@@ -4403,6 +4452,54 @@ const InventoryItem = () => {
                           sx={{ width: { xs: 1, sm: 260 } }}
                         />
                         <FbmListingLink fbListingId={form.fbListingId} />
+                      </Stack>
+                      <Stack direction="row" sx={{ alignItems: 'center', gap: 1, mt: 1.5, flexWrap: 'wrap' }}>
+                        <TextField
+                          size="small"
+                          label="CL Listing ID"
+                          placeholder="Post id or link"
+                          value={form.clListingId}
+                          onChange={(event) => {
+                            const value = event.target.value;
+                            setForm((prev) => ({
+                              ...prev,
+                              clListingId: value,
+                              // First time an id goes in: default the posted date to today.
+                              clPostedAt: value.trim() && !prev.clListingId.trim() && !prev.clPostedAt ? todayYmd() : prev.clPostedAt,
+                            }));
+                          }}
+                          sx={{ width: { xs: 1, sm: 260 } }}
+                        />
+                        <TextField
+                          size="small"
+                          select
+                          label="Posted as"
+                          value={form.clPostType}
+                          onChange={(event) => setField('clPostType', event.target.value as FormState['clPostType'])}
+                          disabled={!form.clListingId.trim()}
+                          error={Boolean(form.clListingId.trim()) && !form.clPostType}
+                          sx={{ width: 150 }}
+                        >
+                          <MenuItem value="">—</MenuItem>
+                          <MenuItem value="owner">By owner</MenuItem>
+                          <MenuItem value="dealer">By dealer ($5)</MenuItem>
+                        </TextField>
+                        <TextField
+                          size="small"
+                          label="Posted"
+                          type="date"
+                          value={form.clPostedAt}
+                          onChange={(event) => setField('clPostedAt', event.target.value)}
+                          disabled={!form.clListingId.trim()}
+                          slotProps={{ inputLabel: { shrink: true } }}
+                          sx={{ width: 160 }}
+                        />
+                        <ClListingLink clListingId={form.clListingId} />
+                        {form.clListingId.trim() && form.clPostedAt ? (
+                          <Typography variant="caption" color="text.secondary">
+                            {formatClPostedAge(form.clPostedAt)}
+                          </Typography>
+                        ) : null}
                       </Stack>
                       {FBM_VIA_AGENT && !form.fbListingId.trim() && !fbmAddPending && fbmStatus?.add?.status === 'failed' ? (
                         <Alert severity="warning" sx={{ mt: 1 }}>
@@ -5580,14 +5677,24 @@ const InventoryItem = () => {
         }}
       />
       <Dialog open={fbmSoldWarningOpen} onClose={() => setFbmSoldWarningOpen(false)}>
-        <DialogTitle>Listed on FBM</DialogTitle>
+        <DialogTitle>{form.fbListingId.trim() && form.clListingId.trim() ? 'Listed on FBM and Craigslist' : form.clListingId.trim() ? 'Listed on Craigslist' : 'Listed on FBM'}</DialogTitle>
         <DialogContent>
-          <Stack direction="row" sx={{ alignItems: 'center', gap: 1 }}>
-            <DialogContentText>
-              FBM listing id must be marked sold first.
-            </DialogContentText>
-            <FbmListingLink fbListingId={form.fbListingId} />
-          </Stack>
+          {form.fbListingId.trim() ? (
+            <Stack direction="row" sx={{ alignItems: 'center', gap: 1 }}>
+              <DialogContentText>
+                FBM listing id must be marked sold first.
+              </DialogContentText>
+              <FbmListingLink fbListingId={form.fbListingId} />
+            </Stack>
+          ) : null}
+          {form.clListingId.trim() ? (
+            <Stack direction="row" sx={{ alignItems: 'center', gap: 1 }}>
+              <DialogContentText>
+                Delete the Craigslist post first.
+              </DialogContentText>
+              <ClListingLink clListingId={form.clListingId} />
+            </Stack>
+          ) : null}
         </DialogContent>
         <DialogActions>
           <Button onClick={() => setFbmSoldWarningOpen(false)}>Cancel</Button>

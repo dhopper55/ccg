@@ -126,6 +126,14 @@ export async function inventoryLiveChannels(env: Env, itemId: string, row?: Inve
   }
   if (onGx) channels.push('Gear Exchange');
   if (item.fb_listing_id) channels.push('Facebook Marketplace');
+  try {
+    const cl = await env.DB.prepare(
+      "SELECT 1 AS linked FROM ccg_inventory_items_addtl WHERE inventory_item_id = ? AND TRIM(COALESCE(cl_listing_id, '')) <> '' LIMIT 1"
+    ).bind(item.id).first<{ linked: number }>();
+    if (cl) channels.push('Craigslist');
+  } catch {
+    // Column missing in some environments: treat as not on Craigslist.
+  }
   return channels;
 }
 

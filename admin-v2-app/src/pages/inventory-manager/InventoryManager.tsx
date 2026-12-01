@@ -55,7 +55,7 @@ type InventoryRecord = {
   fbListingId?: string | null;
   gxListingId?: number | null;
   gxStatus?: string | null;
-  salesChannelCl?: boolean;
+  clListingId?: string | null;
   unitPurchasePrice?: number | null;
   privatePartyValue?: number | null;
   saleTitle?: string;
@@ -85,7 +85,7 @@ type InventoryFilters = {
   marked: 'all' | 'yes' | 'no';
   personal: 'all' | 'yes' | 'no';
   shipping: '' | 'yes' | 'no';
-  salesChannel: '' | 'ccg_only' | 'ccg_fbm' | 'ccg_reverb' | 'ccg_fbm_reverb' | 'on_gx' | 'not_ccg' | 'not_for_sale';
+  salesChannel: '' | 'ccg_only' | 'ccg_fbm' | 'ccg_reverb' | 'ccg_fbm_reverb' | 'on_gx' | 'on_cl' | 'not_ccg' | 'not_for_sale';
   tagReprint: boolean;
   // Empty = every location.
   storageLocationIds: string[];
@@ -258,7 +258,7 @@ const InventoryManager = () => {
       : searchParams.get('shipping') === 'no'
         ? 'no'
         : '',
-    salesChannel: (['ccg_only', 'ccg_fbm', 'ccg_reverb', 'ccg_fbm_reverb', 'on_gx', 'not_ccg', 'not_for_sale'] as readonly string[]).includes(
+    salesChannel: (['ccg_only', 'ccg_fbm', 'ccg_reverb', 'ccg_fbm_reverb', 'on_gx', 'on_cl', 'not_ccg', 'not_for_sale'] as readonly string[]).includes(
       searchParams.get('salesChannel') || '',
     )
       ? (searchParams.get('salesChannel') as InventoryFilters['salesChannel'])
@@ -1015,7 +1015,7 @@ const InventoryManager = () => {
                           />
                         </Tooltip>
                       ) : null}
-                      {record.salesChannelCl ? (
+                      {record.clListingId ? (
                         <Tooltip title="Listed on Craigslist">
                           <Box
                             component="img"
@@ -1155,7 +1155,7 @@ const InventoryManager = () => {
                         />
                       </Tooltip>
                     ) : null}
-                    {record.salesChannelCl ? (
+                    {record.clListingId ? (
                       <Tooltip title="Listed on Craigslist">
                         <Box
                           component="img"
@@ -1525,6 +1525,7 @@ const InventoryManager = () => {
                           <MenuItem value="ccg_reverb">CCG & Reverb</MenuItem>
                           <MenuItem value="ccg_fbm_reverb">CCG, FBM, & Reverb</MenuItem>
                           <MenuItem value="on_gx">On Gear Exchange</MenuItem>
+                          <MenuItem value="on_cl">On Craigslist</MenuItem>
                           <MenuItem value="not_ccg">Not On CCG</MenuItem>
                           <MenuItem value="not_for_sale">Not For Sale</MenuItem>
                         </Select>

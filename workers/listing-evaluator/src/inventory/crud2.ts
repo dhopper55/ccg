@@ -7,6 +7,7 @@ import { normalizeInventoryImageEntries, INVENTORY_MAX_IMAGES } from '../utils/i
 import { dbCreateInventoryItems, dbUpdateInventoryById, dbReplaceInventoryImagesByItemIds, dbSetInventorySoldAvailability, dbDeactivateInventoryItemById, dbSetInventoryReverbListingId, dbSetInventoryFbListingId, dbSetInventoryFbSyncState, dbMarkInventorySoldFromFbm, dbApplyReverbShippingLabelCost, generateUniqueCcgNumber, dbReplaceInventoryTagsByItemIds, normalizeInventoryTagsInput } from './db-write.js';
 import { ensureInventoryHostedImageUrls } from './db-images.js';
 import { dbUpsertInventoryAddtl, dbSetInventoryFbGroups } from './addtl.js';
+import { clFieldsFromBody, dbSetInventoryClListing } from './craigslist.js';
 import { dbGetGxLinkForItem } from '../gx/db.js';
 import { syncGxListingOnSave } from '../gx/handlers.js';
 import { queueFbmUpdateAfterSave } from '../agent/fbm.js';
@@ -173,6 +174,9 @@ export async function handleInventoryUpdate(request: Request, path: string, env:
   const salesChannelCcg = toBooleanInput(body.salesChannelCcg, forSale);
   const salesChannelCl = toBooleanInput(body.salesChannelCl, false);
   const fbListingId = normalizeText(body.fbListingId, '').slice(0, 200) || null;
+  const clParsed = await clFieldsFromBody(body);
+  if (clParsed && 'error' in clParsed) return jsonResponse({ message: clParsed.error }, 400);
+  const clFields = clParsed?.fields;
   const salesChannelGearExchange = toBooleanInput(body.salesChannelGearExchange, false);
   const salesChannelOfferUp = toBooleanInput(body.salesChannelOfferUp, false);
   const salesChannelEbay = toBooleanInput(body.salesChannelEbay, false);
@@ -519,6 +523,9 @@ export async function handleInventoryUpdate(request: Request, path: string, env:
     if (!(await dbUpsertInventoryAddtl(recordIdNum, { fixed_shipping_amount: fixedShippingAmount, meta_store: metaStore }, env))) {
       return jsonResponse({ message: 'Unable to update remaining inventory item shipping settings.' }, 500);
     }
+    if (clFields && !(await dbSetInventoryClListing(recordIdNum, clFields, env))) {
+      return jsonResponse({ message: 'Unable to update remaining inventory item Craigslist link.' }, 500);
+    }
 
     const soldCcgNumber = await generateUniqueCcgNumber(env);
     if (!soldCcgNumber) return jsonResponse({ message: 'Unable to generate sold item CCG Number. Please try again.' }, 500);
@@ -864,6 +871,9 @@ export async function handleInventoryUpdate(request: Request, path: string, env:
   }
   if (!(await dbUpsertInventoryAddtl(Number.parseInt(recordId, 10), { fixed_shipping_amount: fixedShippingAmount, meta_store: metaStore }, env))) {
     return jsonResponse({ message: 'Unable to update inventory item shipping settings.' }, 500);
+  }
+  if (clFields && !(await dbSetInventoryClListing(Number.parseInt(recordId, 10), clFields, env))) {
+    return jsonResponse({ message: 'Unable to update inventory item Craigslist link.' }, 500);
   }
 
   // Sold cascade logic

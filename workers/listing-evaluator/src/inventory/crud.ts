@@ -6,6 +6,7 @@ import { sanitizePatternLookupHtml } from '../utils/html.js';
 import { normalizeInventoryImageEntries, INVENTORY_MAX_IMAGES } from '../utils/image.js';
 import { dbCreateInventoryItems, dbReplaceInventoryImagesByItemIds, dbDeleteInventoryItemsByIds, dbListMarkedInventoryRowsForPackage, dbReplaceInventoryTagsByItemIds, normalizeInventoryTagsInput } from './db-write.js';
 import { dbUpsertInventoryAddtl } from './addtl.js';
+import { clFieldsFromBody, dbSetInventoryClListing } from './craigslist.js';
 import { ensureInventoryHostedImageUrls, purgeOrphanedInventoryImagesForDeletedRows } from './db-images.js';
 import { dbGetInventoryItem, dbFindInventoryBySourceListingId, dbFindInventoryBySaleUrl, dbFindRecentDuplicateInventoryCreate, dbCcgNumberExists } from './db-core.js';
 import { dbInventoryCategoryExists } from './categories.js';
@@ -190,6 +191,9 @@ export async function handleInventoryCreate(request: Request, env: Env): Promise
   const salesChannelCcg = toBooleanInput(body.salesChannelCcg, forSale);
   const salesChannelCl = toBooleanInput(body.salesChannelCl, false);
   const fbListingId = normalizeText(body.fbListingId, '').slice(0, 200) || null;
+  const clParsed = await clFieldsFromBody(body);
+  if (clParsed && 'error' in clParsed) return jsonResponse({ message: clParsed.error }, 400);
+  const clFields = clParsed?.fields;
   // A brand-new item can't be listed on Reverb yet; that only happens via the
   // Add to Reverb action once the item exists and has been saved.
   const salesChannelReverb = false;
@@ -465,6 +469,9 @@ export async function handleInventoryCreate(request: Request, env: Env): Promise
   }
   if (!(await dbUpsertInventoryAddtl(Number(inserted.firstId), { fixed_shipping_amount: fixedShippingAmount, meta_store: metaStore }, env))) {
     return jsonResponse({ message: 'Inventory item was created, but its shipping settings failed to save.' }, 500);
+  }
+  if (clFields?.clListingId && !(await dbSetInventoryClListing(Number(inserted.firstId), clFields, env))) {
+    return jsonResponse({ message: 'Inventory item was created, but its Craigslist link failed to save.' }, 500);
   }
 
   await insertActivityLogBestEffort(env, {
