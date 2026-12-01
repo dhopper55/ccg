@@ -16,7 +16,7 @@ ALTER TABLE sys_info ADD COLUMN customs_signer TEXT;
 -- Reverb listing choices that must survive CCG "Save Changes" syncs, which rebuild the Reverb
 -- description and flat/free shipping rates from CCG data. ccg_inventory_items is at D1's
 -- 100-column limit, so these live in their own table.
---   final_sale:        append the "all sales final" note to the Reverb description
+--   final_sale:        final-sale note in the Reverb description: 0 none, 1 all sales, 2 international (non-US) only
 --   ships_to_canada:   listing is offered to Canada (adds the duties note to the description)
 --   ca_shipping_cents: Canada rate on flat/free listings; calculated listings take Canada's
 --                      rate from the Reverb shipping profile, so this stays NULL for them

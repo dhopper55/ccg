@@ -31,6 +31,7 @@ import {
   fetchReverbShippingMode,
   fetchReverbListingShipping,
   toReverbDescriptionWithNotes,
+  parseFinalSaleScope,
   dbGetReverbListingOptions,
   dbSaveReverbListingOptions,
   createReverbListing,
@@ -1050,7 +1051,7 @@ export async function handleInventoryReverbAdd(request: Request, path: string, e
 
   const saved = await dbSetInventoryReverbListingId(recordId, result.listingId, env);
   const optionsSaved = await dbSaveReverbListingOptions(recordId, {
-    finalSale: wizard.value?.finalSale ?? false,
+    finalSale: wizard.value?.finalSale ?? 'none',
     shipsToCanada: wizard.value?.shipsToCanada ?? false,
     canadaShippingCents: wizard.value?.canadaShippingAmount == null ? null : Math.round(wizard.value.canadaShippingAmount * 100),
   }, env);
@@ -1289,7 +1290,7 @@ export async function handleInventoryReverbDebug(_request: Request, path: string
 // ---- Edit Reverb shipping on a live listing -----------------------------------------------
 // GET  /api/inventory/:id/reverb-shipping  -> the listing's current shipping + saved options
 // POST /api/inventory/:id/reverb-shipping  { mode: 'profile' | 'flat', profileId?, shipsToCanada,
-//        canadaShippingAmount?, finalSale }
+//        canadaShippingAmount?, finalSale: 'none' | 'international' | 'all' }
 // Updates the live listing in place (keeps its watchers and history). Flat mode always uses
 // CCG's own Allow Shipping / Shipping Price for the US rate, so CCG stays the one place that
 // price is set; Canada and the description notes come from this dialog and are saved so later
@@ -1330,7 +1331,7 @@ export async function handleInventoryReverbShippingGet(_request: Request, path: 
     canadaRateCents: caRate?.amountCents ?? null,
     otherRegions: live.shipping.rates.map((rate) => rate.regionCode).filter((code) => code && code !== 'US_CON' && code !== 'CA'),
     profiles,
-    options: options ?? { finalSale: false, shipsToCanada: false, canadaShippingCents: null },
+    options: options ?? { finalSale: 'none', shipsToCanada: false, canadaShippingCents: null },
     ccg: {
       allowShipping: Boolean(current.allowShipping),
       shippingPrice: Number(current.fixedShippingAmount ?? 0) || 0,
@@ -1354,7 +1355,7 @@ export async function handleInventoryReverbShippingUpdate(request: Request, path
 
   const mode = normalizeText(body.mode, '');
   if (mode !== 'profile' && mode !== 'flat') return jsonResponse({ message: 'Choose a shipping profile or flat rate.' }, 400);
-  const finalSale = toBooleanInput(body.finalSale, false);
+  const finalSale = parseFinalSaleScope(body.finalSale);
   const shipsToCanada = toBooleanInput(body.shipsToCanada, false);
 
   const payload: Record<string, unknown> = {};

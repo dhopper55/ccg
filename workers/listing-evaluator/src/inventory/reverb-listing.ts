@@ -82,8 +82,8 @@ export type ReverbWizardInput = {
   safeShipping: boolean;
   // Publish immediately instead of creating a draft (callers that don't say get a draft).
   publish: boolean;
-  // Adds the "all sales final" note to the description (kept through Save Changes syncs).
-  finalSale: boolean;
+  // Final-sale note in the description (kept through Save Changes syncs).
+  finalSale: FinalSaleScope;
   // Offer the listing to Canadian buyers. Flat/free listings send their own Canada rate;
   // calculated listings take Canada's rate from the Reverb shipping profile.
   shipsToCanada: boolean;
@@ -126,7 +126,7 @@ export function parseReverbWizardInput(
 
   const safeShipping = toBooleanInput(body.safeShipping, false);
   const publish = toBooleanInput(body.publish, false);
-  const finalSale = toBooleanInput(body.finalSale, false);
+  const finalSale = parseFinalSaleScope(body.finalSale);
   const shipsToCanada = toBooleanInput(body.shipsToCanada, false);
   let canadaShippingAmount: number | null = null;
   if (shipsToCanada && shippingMethod !== 'calculated') {
@@ -302,12 +302,28 @@ export function toReverbDescriptionHtml(text: string): string {
 
 // Notes CCG appends to the Reverb description. They're rebuilt on every description sync, so
 // they stay in place when the CCG sale description is edited.
-export type ReverbListingNotes = { finalSale: boolean; shipsToCanada: boolean };
+// 'international' = final for buyers outside the US only (Reverb's return policy is shop-wide,
+// so the description note is what scopes it).
+export type FinalSaleScope = 'none' | 'international' | 'all';
+
+// Accepts the scope names, or the older true/false.
+export function parseFinalSaleScope(value: unknown): FinalSaleScope {
+  if (value === 'international' || value === 'all' || value === 'none') return value;
+  return value === true ? 'all' : 'none';
+}
+
+// Stored in reverb_listing_options.final_sale: 0 none, 1 all, 2 international.
+const FINAL_SALE_TO_DB: Record<FinalSaleScope, number> = { none: 0, all: 1, international: 2 };
+const FINAL_SALE_FROM_DB: Record<number, FinalSaleScope> = { 0: 'none', 1: 'all', 2: 'international' };
+
+export type ReverbListingNotes = { finalSale: FinalSaleScope; shipsToCanada: boolean };
 
 export function toReverbDescriptionWithNotes(text: string, notes?: ReverbListingNotes | null): string {
   const parts = [toReverbDescriptionHtml(text)];
-  if (notes?.finalSale) {
+  if (notes?.finalSale === 'all') {
     parts.push('<p><strong>All sales are final.</strong> No returns or exchanges, so please ask any questions before you buy.</p>');
+  } else if (notes?.finalSale === 'international') {
+    parts.push('<p><strong>Sales to buyers outside the US are final.</strong> No returns or exchanges on international orders, so please ask any questions before you buy.</p>');
   }
   if (notes?.shipsToCanada) {
     parts.push('<p><strong>Canadian buyers:</strong> any import duties, GST/HST and carrier brokerage fees are charged by the carrier on delivery and are not included in the shipping price.</p>');
@@ -322,7 +338,7 @@ function canadaRate(amount: number | null | undefined): Array<Record<string, unk
   return amount == null ? [] : [{ rate: { amount: Math.max(0, amount).toFixed(2), currency: 'USD' }, region_code: REVERB_CANADA_REGION }];
 }
 
-export type ReverbListingOptions = { finalSale: boolean; shipsToCanada: boolean; canadaShippingCents: number | null };
+export type ReverbListingOptions = { finalSale: FinalSaleScope; shipsToCanada: boolean; canadaShippingCents: number | null };
 
 // Saved wizard choices for an item (null when none were saved or the table isn't there yet).
 export async function dbGetReverbListingOptions(inventoryItemId: number | string, env: Env): Promise<ReverbListingOptions | null> {
@@ -331,7 +347,7 @@ export async function dbGetReverbListingOptions(inventoryItemId: number | string
   ).bind(Number(inventoryItemId)).first<Record<string, unknown>>().catch(() => null);
   if (!row) return null;
   return {
-    finalSale: Number(row.final_sale || 0) === 1,
+    finalSale: FINAL_SALE_FROM_DB[Number(row.final_sale || 0)] ?? 'none',
     shipsToCanada: Number(row.ships_to_canada || 0) === 1,
     canadaShippingCents: row.ca_shipping_cents == null ? null : Number(row.ca_shipping_cents),
   };
@@ -351,7 +367,7 @@ export async function dbSaveReverbListingOptions(
          ships_to_canada = excluded.ships_to_canada,
          ca_shipping_cents = excluded.ca_shipping_cents,
          updated_at = CURRENT_TIMESTAMP`
-    ).bind(Number(inventoryItemId), options.finalSale ? 1 : 0, options.shipsToCanada ? 1 : 0, options.canadaShippingCents).run();
+    ).bind(Number(inventoryItemId), FINAL_SALE_TO_DB[options.finalSale], options.shipsToCanada ? 1 : 0, options.canadaShippingCents).run();
     return true;
   } catch (error) {
     console.error('Saving Reverb listing options failed', { inventoryItemId, error: error instanceof Error ? error.message : String(error) });

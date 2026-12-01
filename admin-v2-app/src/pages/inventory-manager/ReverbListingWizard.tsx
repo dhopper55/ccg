@@ -22,6 +22,7 @@ import {
 } from '@mui/material';
 
 type ShippingMethod = 'calculated' | 'free' | 'flat';
+type FinalSaleScope = 'none' | 'international' | 'all';
 
 type ReverbCategoryOption = { uuid: string; name: string };
 
@@ -80,7 +81,7 @@ const ReverbListingWizard = ({ open, itemId, ccgCondition, allowShipping, fixedS
   const [flatRateAmount, setFlatRateAmount] = useState('');
   const [safeShipping, setSafeShipping] = useState(false);
   const [publish, setPublish] = useState(true);
-  const [finalSale, setFinalSale] = useState(false);
+  const [finalSale, setFinalSale] = useState<FinalSaleScope>('none');
   const [shipsToCanada, setShipsToCanada] = useState(false);
   const [canadaAmount, setCanadaAmount] = useState('');
   const [categories, setCategories] = useState<ReverbCategoryOption[]>([]);
@@ -105,7 +106,7 @@ const ReverbListingWizard = ({ open, itemId, ccgCondition, allowShipping, fixedS
     setFlatRateAmount(hasFlatRate ? String(fixedShippingAmount) : '');
     setSafeShipping(false);
     setPublish(true);
-    setFinalSale(false);
+    setFinalSale('none');
     setShipsToCanada(false);
     setCanadaAmount('');
     setShippingProfileId('');
@@ -346,16 +347,26 @@ const ReverbListingWizard = ({ open, itemId, ccgCondition, allowShipping, fixedS
           </Box>
 
           <Box>
-            <FormControlLabel
-              control={<Checkbox checked={finalSale} onChange={(event) => setFinalSale(event.target.checked)} />}
-              label="All sales final (no returns)"
-            />
-            {finalSale ? (
-              <Typography variant="caption" sx={{ display: 'block', color: 'text.secondary' }}>
-                Adds an "All sales are final" note to the Reverb description. Reverb's buyer protection
-                still covers items not as described.
-              </Typography>
-            ) : null}
+            <TextField
+                  select
+                  size="small"
+                  label="Final sale"
+                  value={finalSale}
+                  onChange={(event) => setFinalSale(event.target.value as FinalSaleScope)}
+                  sx={{ minWidth: 280 }}
+                >
+                  <MenuItem value="none">No final-sale note</MenuItem>
+                  <MenuItem value="international">International sales final (US buyers excluded)</MenuItem>
+                  <MenuItem value="all">All sales final</MenuItem>
+                </TextField>
+                {finalSale !== 'none' ? (
+                  <Typography variant="caption" sx={{ display: 'block', color: 'text.secondary', mt: 0.5 }}>
+                    {finalSale === 'international'
+                      ? 'Adds "Sales to buyers outside the US are final" to the description. US buyers get your normal Reverb return policy.'
+                      : 'Adds "All sales are final" to the description.'}{' '}
+                    Reverb's buyer protection still covers items not as described.
+                  </Typography>
+                ) : null}
           </Box>
 
           <FormControlLabel
