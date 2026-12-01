@@ -2,6 +2,12 @@ export interface Env {
   DB: D1Database;
   CUSTOM_ITEMS_BUCKET?: R2Bucket;
   REVERB_API_TOKEN?: string;
+  // eBay Sell APIs (src/ebay): production key set from developer.ebay.com (secrets). The RuName
+  // is entered in Settings (ebay_settings.ru_name); EBAY_VERIFICATION_TOKEN is the token entered
+  // for the Marketplace Account Deletion endpoint.
+  EBAY_CLIENT_ID?: string;
+  EBAY_CLIENT_SECRET?: string;
+  EBAY_VERIFICATION_TOKEN?: string;
   // Sweetwater Gear Exchange Public API token (secret); GX_BASE_URL optionally points at the sandbox.
   GX_API_TOKEN?: string;
   GX_BASE_URL?: string;

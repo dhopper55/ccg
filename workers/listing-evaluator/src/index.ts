@@ -89,6 +89,10 @@ import {
   handleInventoryReverbShippingCheck,
 } from './inventory/crud2.js';
 import { handleFbIgnoreListGet, handleFbIgnoreListPost } from './inventory/fb-ignore-list.js';
+import { EBAY_ACCOUNT_DELETION_PATH, EBAY_OAUTH_CALLBACK_PATH } from './ebay/config.js';
+import { handleEbayAccountDeletion } from './ebay/account-deletion.js';
+import { handleEbayConnect, handleEbayOAuthCallback, handleEbayDisconnect } from './ebay/auth.js';
+import { handleEbayStatus, handleEbaySettingsSave, handleEbayCreateLocation } from './ebay/settings.js';
 import {
   handleInventoryClLink,
   handleInventoryClRemove,
@@ -412,6 +416,11 @@ export default {
     // Gear Exchange webhooks authenticate with their own bearer token, not an admin session.
     if (path === '/api/gx/webhook' && request.method === 'POST') {
       return handleGxWebhook(request, env);
+    }
+
+    // eBay Marketplace Account Deletion (public; eBay's challenge uses EBAY_VERIFICATION_TOKEN).
+    if (path === EBAY_ACCOUNT_DELETION_PATH) {
+      return handleEbayAccountDeletion(request, env);
     }
 
     // "Eval in CCG" iOS share shortcut: its own bearer token (SHARE_TOKEN), not an admin session.
@@ -1580,6 +1589,26 @@ export default {
     if (path === '/api/admin-v2/gx/reference' && request.method === 'GET') {
       const response = await handleAdminV2GxReference(request, env);
       return withCors(response, request, env);
+    }
+
+    // eBay: Connect (OAuth), status + settings (System Settings > eBay).
+    if (path === '/api/admin-v2/ebay/connect' && request.method === 'GET') {
+      return handleEbayConnect(env);
+    }
+    if (path === EBAY_OAUTH_CALLBACK_PATH && request.method === 'GET') {
+      return handleEbayOAuthCallback(request, env);
+    }
+    if (path === '/api/admin-v2/ebay/disconnect' && request.method === 'POST') {
+      return withCors(await handleEbayDisconnect(env), request, env);
+    }
+    if (path === '/api/admin-v2/ebay/status' && request.method === 'GET') {
+      return withCors(await handleEbayStatus(env), request, env);
+    }
+    if (path === '/api/admin-v2/ebay/settings' && request.method === 'POST') {
+      return withCors(await handleEbaySettingsSave(request, env), request, env);
+    }
+    if (path === '/api/admin-v2/ebay/location' && request.method === 'POST') {
+      return withCors(await handleEbayCreateLocation(request, env), request, env);
     }
 
     if (path === '/api/admin-v2/gx/webhook-config' && request.method === 'POST') {

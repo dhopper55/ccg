@@ -1063,14 +1063,6 @@ function ClListingLink({ clListingId, clPostType }: { clListingId: string; clPos
   );
 }
 
-function formatClPostedAge(postedYmd: string): string {
-  const posted = new Date(`${postedYmd.slice(0, 10)}T00:00:00`);
-  if (Number.isNaN(posted.getTime())) return '';
-  const days = Math.floor((new Date(`${todayYmd()}T00:00:00`).getTime() - posted.getTime()) / 86_400_000);
-  if (days <= 0) return 'Posted today';
-  return days === 1 ? 'Posted 1 day ago' : `Posted ${days} days ago`;
-}
-
 function FbmListingLink({ fbListingId }: { fbListingId: string }) {
   const url = getFbmListingUrl(fbListingId);
   if (!url) return null;
@@ -4442,7 +4434,6 @@ const InventoryItem = () => {
                           checked={form.salesChannelOfferUp}
                           onChange={(next) => setField('salesChannelOfferUp', next)}
                         />
-                        <FlagChip label="EBay" checked={form.salesChannelEbay} onChange={(next) => setField('salesChannelEbay', next)} />
                         <FlagChip
                           label="Nextdoor"
                           checked={form.salesChannelNextdoor}
@@ -4550,6 +4541,23 @@ const InventoryItem = () => {
                         </Button>
                       ) : null}
                       </Stack>
+                      {/* eBay — Add to eBay waits on Phase B (listing via eBay's API); the chip stays
+                          manual until then. */}
+                      <Stack direction="row" sx={{ gap: 1, flexWrap: 'wrap', alignItems: 'center', mt: 1.5 }}>
+                        <FlagChip label="eBay" checked={form.salesChannelEbay} onChange={(next) => setField('salesChannelEbay', next)} />
+                        <Tooltip title="eBay listing from CCG isn't built yet — coming once eBay approves the developer account.">
+                          <span>
+                            <Button
+                              size="small"
+                              variant="contained"
+                              disabled
+                              startIcon={<Box component="img" src="/images/ebay-icon.svg" alt="" sx={{ width: 16, height: 16 }} />}
+                            >
+                              Add to eBay
+                            </Button>
+                          </span>
+                        </Tooltip>
+                      </Stack>
                       {/* Facebook Marketplace */}
                       <Stack direction="row" sx={{ gap: 1, flexWrap: 'wrap', alignItems: 'center', mt: 1.5 }}>
                         <TextField
@@ -4636,22 +4644,7 @@ const InventoryItem = () => {
                           <MenuItem value="owner">By owner</MenuItem>
                           <MenuItem value="dealer">By dealer ($5)</MenuItem>
                         </TextField>
-                        <TextField
-                          size="small"
-                          label="Posted"
-                          type="date"
-                          value={form.clPostedAt}
-                          onChange={(event) => setField('clPostedAt', event.target.value)}
-                          disabled={!form.clListingId.trim()}
-                          slotProps={{ inputLabel: { shrink: true } }}
-                          sx={{ width: 160 }}
-                        />
                         <ClListingLink clListingId={form.clListingId} clPostType={form.clPostType} />
-                        {form.clListingId.trim() && form.clPostedAt ? (
-                          <Typography variant="caption" color="text.secondary">
-                            {formatClPostedAge(form.clPostedAt)}
-                          </Typography>
-                        ) : null}
                       {form.clListingId.trim() ? null : (
                         <Tooltip title={mode !== 'edit' ? 'Save the item first before listing it on Craigslist.' : ''}>
                           <span>

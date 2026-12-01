@@ -426,47 +426,76 @@ class PostResult:
     message: str = ""
 
 
+def _skip_copy_from_previous(page) -> None:
+    """Logged-in accounts get ?s=copyfromanother ("Re-use selected data from your previous
+    posting?", seen live 2026-12-01) — always skip it, so the type/category asked for is used."""
+    for _ in range(3):
+        if _step(page) != "copyfromanother":
+            return
+        button = page.locator("button:has-text('skip'), input[type=submit][value='skip' i]").first
+        if not button.count():
+            return
+        button.click()
+        _wait_for_step_change(page, "copyfromanother", 20)
+
+
 def create_posting(context, *, post_type: str, title: str, price: int, body: str, make: str,
                    model: str, condition: str, image_paths: list[str], dry_run: bool = False) -> PostResult:
     """Posts one item in Denver > for sale > musical instruments (by owner or by dealer).
     `dry_run` stops at the preview without publishing (the draft is just abandoned)."""
     page = context.new_page()
     try:
-        page.goto(POST_START_URL, wait_until="domcontentloaded")
-        page.check(f"input[name=id][value={POST_TYPE_CODES[post_type]}]")
-        page.click("button[name=go]")
-        _wait_for_step_change(page, "type", 20)
-        page.get_by_role("radio", name=CATEGORY_NAME, exact=True).check()
-        page.click("button[name=go]")
-        if _wait_for_step_change(page, "cat", 20) != "edit":
-            return PostResult(False, message=f"Didn't reach the posting form ({debug_dump(page, 'create_cat')}).")
-
-        fill_edit_form(page, title=title, price=price, body=body, make=make, model=model, condition=condition)
-        if not _submit_edit(page):
-            return PostResult(False, message=f"Form not accepted ({debug_dump(page, 'create_edit')}).")
-        _pass_location_steps(page)
-
-        if _step(page) == "editimage":
-            if not _upload_images(page, image_paths):
-                return PostResult(False, message=f"Photos didn't upload ({debug_dump(page, 'create_images')}).")
-            page.locator("#doneWithImages, button:has-text('done with images')").first.click()
-            _wait_for_step_change(page, "editimage", 30)
-
-        if _step(page) != "preview":
-            return PostResult(False, message=f"Didn't reach the preview ({debug_dump(page, 'create_preview')}).")
-        if post_type == "dealer" and DEALER_FEE not in page.inner_text("body"):
-            print(f"  [warning] The preview doesn't show the expected {DEALER_FEE} fee.")
-        if dry_run:
-            input("  Dry run: stopped at the preview (nothing published). Press Enter to close it.")
-            return PostResult(False, message="dry run")
-
-        post_id = _publish_from_preview(page, allow_payment=(post_type == "dealer"))
-        if post_id:
-            return PostResult(True, post_id)
-        path = debug_dump(page, "create_after_publish")
-        return PostResult(True, None, f"Published(?) but the post id wasn't on the page ({path}).")
+        return _create_posting(page, post_type=post_type, title=title, price=price, body=body, make=make,
+                               model=model, condition=condition, image_paths=image_paths, dry_run=dry_run)
+    except Exception as error:
+        path = debug_dump(page, "create_error")
+        return PostResult(False, message=(
+            f"Stopped on an unexpected page ({error.__class__.__name__}; saved to {path}). "
+            "Check your Craigslist account before retrying, in case it published."
+        ))
     finally:
         page.close()
+
+
+def _create_posting(page, *, post_type: str, title: str, price: int, body: str, make: str,
+                    model: str, condition: str, image_paths: list[str], dry_run: bool) -> PostResult:
+    page.goto(POST_START_URL, wait_until="domcontentloaded")
+    _skip_copy_from_previous(page)
+    page.check(f"input[name=id][value={POST_TYPE_CODES[post_type]}]")
+    page.click("button[name=go]")
+    _wait_for_step_change(page, "type", 20)
+    _skip_copy_from_previous(page)
+    page.get_by_role("radio", name=CATEGORY_NAME, exact=True).check()
+    page.click("button[name=go]")
+    _wait_for_step_change(page, "cat", 20)
+    _skip_copy_from_previous(page)
+    if _step(page) != "edit":
+        return PostResult(False, message=f"Didn't reach the posting form ({debug_dump(page, 'create_cat')}).")
+
+    fill_edit_form(page, title=title, price=price, body=body, make=make, model=model, condition=condition)
+    if not _submit_edit(page):
+        return PostResult(False, message=f"Form not accepted ({debug_dump(page, 'create_edit')}).")
+    _pass_location_steps(page)
+
+    if _step(page) == "editimage":
+        if not _upload_images(page, image_paths):
+            return PostResult(False, message=f"Photos didn't upload ({debug_dump(page, 'create_images')}).")
+        page.locator("#doneWithImages, button:has-text('done with images')").first.click()
+        _wait_for_step_change(page, "editimage", 30)
+
+    if _step(page) != "preview":
+        return PostResult(False, message=f"Didn't reach the preview ({debug_dump(page, 'create_preview')}).")
+    if post_type == "dealer" and DEALER_FEE not in page.inner_text("body"):
+        print(f"  [warning] The preview doesn't show the expected {DEALER_FEE} fee.")
+    if dry_run:
+        input("  Dry run: stopped at the preview (nothing published). Press Enter to close it.")
+        return PostResult(False, message="dry run")
+
+    post_id = _publish_from_preview(page, allow_payment=(post_type == "dealer"))
+    if post_id:
+        return PostResult(True, post_id)
+    path = debug_dump(page, "create_after_publish")
+    return PostResult(True, None, f"Published(?) but the post id wasn't on the page ({path}).")
 
 
 # ---- account postings ------------------------------------------------------------------------

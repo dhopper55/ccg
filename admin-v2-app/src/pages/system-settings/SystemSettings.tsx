@@ -7,6 +7,7 @@ import PageHeader from 'components/sections/ecommerce/admin/common/PageHeader';
 import paths from 'routes/paths';
 import { ensureStarWebPrntGlobals } from 'lib/starWebPrntShim';
 import GearExchangeSettings from './GearExchangeSettings';
+import EbaySettings from './EbaySettings';
 import ClaudeEvalSettings from './ClaudeEvalSettings';
 import ScoutSettings from './ScoutSettings';
 
@@ -708,6 +709,9 @@ const SystemSettings = () => {
           </Stack>
           <Divider />
           <GearExchangeSettings />
+          <Divider />
+          <EbaySettings />
+          <Divider />
           <ClaudeEvalSettings />
           <ScoutSettings />
         </Stack>
