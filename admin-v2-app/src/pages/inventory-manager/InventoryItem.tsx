@@ -1033,18 +1033,19 @@ function getFbmListingUrl(fbListingId: string): string | null {
 }
 
 // Craigslist post ids are numeric; a bare id resolves through this classic-format link
-// (Craigslist 301s it to the post). A pasted link is opened as-is until the save turns it
-// into the id.
-function getClListingUrl(clListingId: string): string | null {
+// (Craigslist 301s it to the post) — but only with the right category code: msg for
+// musical instruments by owner, msd by dealer (the other one 404s). A pasted link is opened
+// as-is until the save turns it into the id.
+function getClListingUrl(clListingId: string, clPostType: string): string | null {
   const value = clListingId.trim();
   if (!value) return null;
   if (/^https?:\/\//i.test(value)) return value;
   if (!/^\d+$/.test(value)) return null;
-  return `https://denver.craigslist.org/msg/d/x/${value}.html`;
+  return `https://denver.craigslist.org/${clPostType === 'dealer' ? 'msd' : 'msg'}/d/x/${value}.html`;
 }
 
-function ClListingLink({ clListingId }: { clListingId: string }) {
-  const url = getClListingUrl(clListingId);
+function ClListingLink({ clListingId, clPostType }: { clListingId: string; clPostType: string }) {
+  const url = getClListingUrl(clListingId, clPostType);
   if (!url) return null;
   return (
     <Tooltip title="Open Craigslist post">
@@ -4504,7 +4505,7 @@ const InventoryItem = () => {
                           slotProps={{ inputLabel: { shrink: true } }}
                           sx={{ width: 160 }}
                         />
-                        <ClListingLink clListingId={form.clListingId} />
+                        <ClListingLink clListingId={form.clListingId} clPostType={form.clPostType} />
                         {form.clListingId.trim() && form.clPostedAt ? (
                           <Typography variant="caption" color="text.secondary">
                             {formatClPostedAge(form.clPostedAt)}
@@ -5747,7 +5748,7 @@ const InventoryItem = () => {
               <DialogContentText>
                 Delete the Craigslist post first.
               </DialogContentText>
-              <ClListingLink clListingId={form.clListingId} />
+              <ClListingLink clListingId={form.clListingId} clPostType={form.clPostType} />
             </Stack>
           ) : null}
         </DialogContent>

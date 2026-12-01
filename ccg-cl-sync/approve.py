@@ -68,7 +68,7 @@ def _check_live(client, context, item, posting) -> bool:
     """Returns True if the post matched CCG (in sync)."""
     record = client.get_item(item["id"])
     want_title, want_price = cl.cl_title(cl.item_title(record)), cl.cl_price(record)
-    live = cl.read_live_post(posting.post_id)
+    live = cl.read_live_post(posting.post_id, item.get("clPostType"))
     if live is None:
         console.print(f"  [yellow]{_label(item)}: couldn't read live post {posting.post_id}; skipped the title/price check.[/yellow]")
         return False
@@ -87,7 +87,7 @@ def _check_live(client, context, item, posting) -> bool:
 
 def _unknown(client, context, posting, suggestion) -> None:
     console.print(f"\n[bold]Craigslist post {posting.post_id}[/bold]: {posting.title or '(no title read)'}")
-    console.print(f"  {cl.POST_URL.format(id=posting.post_id)}")
+    console.print(f"  {cl.post_url(posting.post_id)}")
     options = []
     if suggestion:
         console.print(f"  Looks like: {_label(suggestion)}")

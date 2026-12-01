@@ -39,8 +39,11 @@ POST_START_URL = "https://post.craigslist.org/c/den"
 ACCOUNT_URL = "https://accounts.craigslist.org/login/home"
 LOGIN_URL = "https://accounts.craigslist.org/login"
 MANAGE_URL = "https://post.craigslist.org/manage/{id}"
-# A bare post id resolves through this (Craigslist 301s it to the post) — verified 2026-12-01.
-POST_URL = "https://denver.craigslist.org/msg/d/x/{id}.html"
+# A bare post id resolves through this (Craigslist 301s it to the post) — verified 2026-12-01 —
+# but only with the right category code: msg = musical instruments by owner, msd = by dealer
+# (the wrong one 404s).
+POST_URL = "https://denver.craigslist.org/{code}/d/x/{id}.html"
+CATEGORY_CODES = {"owner": "msg", "dealer": "msd"}
 
 POST_TYPE_CODES = {"owner": "fso", "dealer": "fsd"}
 CATEGORY_NAME = "musical instruments"
@@ -340,32 +343,45 @@ def _find_post_id(page) -> str | None:
 
 
 def _looks_like_payment(page) -> bool:
+    if _step(page) == "billing" or page.locator("input[type=radio][name=an]").count():
+        return True
     text = page.inner_text("body").lower()
+    if "receipt" in text or "thanks for posting" in text:
+        return False
     return ("card" in text or "payment" in text or "billing" in text) and ("$" in text) and _step(page) != "preview"
 
 
+def _total_charged(page) -> str | None:
+    match = re.search(r"total amount charged:\s*\$\s?([\d,]+\.\d{2})", page.inner_text("body"), re.I)
+    return match.group(1) if match else None
+
+
+def _manual_payment(page, reason: str) -> bool:
+    path = debug_dump(page, "payment")
+    print(f"  [payment] {reason} (page saved to {path}).")
+    input("  Finish paying in the browser yourself, then press Enter here.")
+    return True
+
+
 def _pay_with_saved_card(page) -> bool:
-    """Clicks through Craigslist's payment page with the card saved on the account. Only acts
-    when the page shows the $5.00 fee and nothing larger, a saved card can be picked, and there
-    is exactly one pay/purchase button; otherwise hands over to David in the browser."""
-    text = page.inner_text("body")
-    amounts = {a for a in re.findall(r"\$\s?(\d+(?:\.\d{2})?)", text)}
-    too_much = [a for a in amounts if float(a) > 5.0]
-    saved = page.locator("input[type=radio][name*=card i], input[type=radio][value*=card i], input[type=radio][name*=payment i]")
-    buttons = page.locator(
-        "button:has-text('pay'), button:has-text('purchase'), button:has-text('place order'), "
-        "input[type=submit][value*='pay' i], input[type=submit][value*='purchase' i]"
-    )
-    visible_buttons = [b for b in buttons.all() if b.is_visible()]
-    if DEALER_FEE.lstrip("$") not in "".join(amounts) or too_much or len(visible_buttons) != 1:
-        path = debug_dump(page, "payment")
-        print(f"  [payment] Not sure about this payment page (saved to {path}).")
-        input("  Finish paying in the browser yourself, then press Enter here.")
-        return True
-    if saved.count() and not any(r.is_checked() for r in saved.all()):
-        saved.first.check()
+    """Craigslist's billing page (?s=billing, seen live 2026-12-01): "Total amount charged:
+    $5.00 USD", radios name=an — the saved card (value pp_..., "(current default card)",
+    pre-selected) and value=ccard for a new card — and button[name=go] "Continue posting in
+    denver, CO", which charges the card. Pays by itself only when the total is exactly $5.00 and
+    a saved card is selected; anything else is handed to David in the browser."""
+    total = _total_charged(page)
+    if total != DEALER_FEE.lstrip("$"):
+        return _manual_payment(page, f"Total charged is {('$' + total) if total else 'not shown'}, not {DEALER_FEE}")
+    saved_cards = [r for r in page.locator("input[type=radio][name=an]").all() if (r.get_attribute("value") or "") != "ccard"]
+    if not saved_cards:
+        return _manual_payment(page, "No saved card on the payment page")
+    if not any(r.is_checked() for r in saved_cards):
+        saved_cards[0].check()
+    button = page.locator("button[name=go]").first
+    if not button.count():
+        return _manual_payment(page, "No continue button on the payment page")
     print(f"  Paying {DEALER_FEE} with the saved card...")
-    visible_buttons[0].click()
+    button.click()
     page.wait_for_load_state("domcontentloaded")
     page.wait_for_timeout(3000)
     return True
@@ -380,6 +396,7 @@ def _publish_from_preview(page, *, allow_payment: bool) -> str | None:
     btn.click()
     page.wait_for_load_state("domcontentloaded")
     page.wait_for_timeout(2500)
+    paid = False
     for _ in range(4):
         post_id = _find_post_id(page)
         if post_id:
@@ -389,7 +406,12 @@ def _publish_from_preview(page, *, allow_payment: bool) -> str | None:
                 path = debug_dump(page, "unexpected_payment")
                 print(f"  [payment] Craigslist is asking for payment, which this step shouldn't need (saved to {path}). Not paying.")
                 return None
+            if paid:
+                # Never pay twice for one post.
+                _manual_payment(page, "Still on a payment page after paying once — not paying again")
+                return _find_post_id(page)
             _pay_with_saved_card(page)
+            paid = True
             continue
         page.wait_for_timeout(2000)
     return _find_post_id(page)
@@ -648,13 +670,37 @@ def repost_free(context, post_id: str) -> PostResult:
 
 # ---- reading a live post (no login) ----------------------------------------------------------
 
-def read_live_post(post_id: str) -> dict | None:
-    """Title and price from the public post page, or None if it isn't up."""
-    try:
-        resp = requests.get(POST_URL.format(id=post_id), headers=BROWSER_HEADERS, timeout=20)
-    except requests.RequestException:
-        return None
-    if resp.status_code != 200:
+def _codes_for(post_type: str | None) -> list[str]:
+    first = CATEGORY_CODES.get(post_type or "", "msg")
+    return [first] + [c for c in CATEGORY_CODES.values() if c != first]
+
+
+def post_url(post_id: str, post_type: str | None = None) -> str:
+    """Link to the post. With an unknown post type, checks which category code resolves."""
+    if post_type in CATEGORY_CODES:
+        return POST_URL.format(code=CATEGORY_CODES[post_type], id=post_id)
+    for code in _codes_for(None):
+        url = POST_URL.format(code=code, id=post_id)
+        try:
+            if requests.head(url, headers=BROWSER_HEADERS, timeout=15, allow_redirects=False).status_code in (200, 301, 302):
+                return url
+        except requests.RequestException:
+            break
+    return POST_URL.format(code="msg", id=post_id)
+
+
+def read_live_post(post_id: str, post_type: str | None = None) -> dict | None:
+    """Title and price from the public post page, or None if it isn't up. Tries the post
+    type's category code first, then the other one."""
+    resp = None
+    for code in _codes_for(post_type):
+        try:
+            resp = requests.get(POST_URL.format(code=code, id=post_id), headers=BROWSER_HEADERS, timeout=20)
+        except requests.RequestException:
+            return None
+        if resp.status_code == 200:
+            break
+    if resp is None or resp.status_code != 200:
         return None
     html = resp.text
     title_match = re.search(r'id="titletextonly"[^>]*>([^<]*)<', html)
