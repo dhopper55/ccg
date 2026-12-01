@@ -44,3 +44,4 @@
 /inventory-item* /admin/inventory-item 302
 /inventory* /admin/inventory-manager 302
 /ccg-fbm-sync/* / 404
+/ccg-cl-sync/* / 404

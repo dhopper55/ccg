@@ -1,0 +1,12 @@
+.env
+.env.*
+!.env.example
+.cl_session.json
+debug_*.png
+debug_*.html
+debug_*.txt
+venv/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/

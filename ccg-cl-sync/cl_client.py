@@ -1,0 +1,653 @@
+"""Craigslist browser automation (Playwright) for ccg-cl-sync. No Craigslist API exists.
+
+Posting flow, mapped live 2026-12-01 (anonymous walk-through up to the preview, nothing
+published):
+  post.craigslist.org/c/den
+    -> ?s=type     radio name=id: fso = for sale by owner, fsd = for sale by dealer
+    -> ?s=cat      radio "musical instruments" (owner value 98, dealer value 184)
+    -> ?s=edit     PostingTitle, price, geographic_area, postal, PostingBody, sale_manufacturer,
+                   sale_model, condition (10 new / 20 like new / 30 excellent / 40 good /
+                   50 fair / 60 salvage), Privacy (C = CL mail relay), show_phone_ok,
+                   contact_phone_ok, contact_text_ok, contact_phone, contact_name;
+                   button[name=go]. Shows an "Updating posting" overlay before moving on.
+    -> ?s=editimage  input[type=file] (plupload), button#doneWithImages
+    -> ?s=preview  black "this is an unpublished draft" bar with a Continue button, plus a
+                   Publish button at the bottom. Dealer preview shows "$5.00 USD Total amount
+                   charged" and "posting will expire in 30 days".
+NOT seen yet (need a logged-in account, so they're written defensively and dump the page to
+debug_*.html/png when something doesn't match): what comes after Publish (payment page for
+dealer posts, confirmation page), the account postings page, and the manage pages
+(edit / delete / renew / repost).
+"""
+from __future__ import annotations
+
+import io
+import os
+import re
+import tempfile
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import requests
+from PIL import Image, ImageOps
+
+HERE = Path(__file__).parent
+SESSION_FILE = HERE / ".cl_session.json"
+
+POST_START_URL = "https://post.craigslist.org/c/den"
+ACCOUNT_URL = "https://accounts.craigslist.org/login/home"
+LOGIN_URL = "https://accounts.craigslist.org/login"
+MANAGE_URL = "https://post.craigslist.org/manage/{id}"
+# A bare post id resolves through this (Craigslist 301s it to the post) — verified 2026-12-01.
+POST_URL = "https://denver.craigslist.org/msg/d/x/{id}.html"
+
+POST_TYPE_CODES = {"owner": "fso", "dealer": "fsd"}
+CATEGORY_NAME = "musical instruments"
+CL_MAX_TITLE = 70
+CL_MAX_PHOTOS = 24
+MAX_PHOTO_DIMENSION = 2048
+DEALER_FEE = "$5.00"
+
+CONDITION_CODES = {"new": "10", "used - like new": "20", "used - good": "40", "used - fair": "50"}
+
+BROWSER_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/130.0 Safari/537.36"
+    ),
+    "Accept-Language": "en-US,en;q=0.9",
+}
+
+
+def settings() -> dict:
+    return {
+        "phone": os.environ.get("CL_PHONE") or "(303) 376-9214",
+        "zip": os.environ.get("CL_ZIP") or "80113",
+        "area": os.environ.get("CL_AREA") or "Englewood",
+        "contact_name": (os.environ.get("CL_CONTACT_NAME") or "").strip(),
+    }
+
+
+# ---- text helpers ----------------------------------------------------------------------------
+
+def cl_title(title: str) -> str:
+    """Shortened to Craigslist's 70 characters at a word boundary, only if needed."""
+    title = " ".join((title or "").split())
+    if len(title) <= CL_MAX_TITLE:
+        return title
+    cut = title[: CL_MAX_TITLE + 1].rsplit(" ", 1)[0]
+    cut = cut.rstrip(" -–—,;:/|&+")
+    if cut.count("(") > cut.count(")"):
+        cut = cut[: cut.rfind("(")].rstrip()
+    return cut
+
+
+def cl_description(record: dict) -> str:
+    """Same as FBM: the item's sale description + Serial #/Year/Finish lines, no footer."""
+    text = (record.get("saleDescription") or "").strip()
+    details = [
+        f"{label}: {value}"
+        for label, value in (
+            ("Serial #", (record.get("serialNumber") or "").strip()),
+            ("Year", (record.get("yearRange") or "").strip()),
+            ("Finish", (record.get("finish") or "").strip()),
+        )
+        if value and value.lower() != "unknown"
+    ]
+    parts = [p for p in (text, "\n".join(details)) if p]
+    return "\n\n".join(parts) or (record.get("saleTitle") or record.get("title") or "").strip()
+
+
+def cl_price(record: dict) -> int:
+    return int(round(float(record.get("salePrice") or 0)))
+
+
+def cl_condition(ccg_condition: str) -> str:
+    return CONDITION_CODES.get((ccg_condition or "").strip().lower(), "40")
+
+
+def item_title(item: dict) -> str:
+    return (item.get("saleTitle") or item.get("title") or "").strip()
+
+
+# ---- browser session -------------------------------------------------------------------------
+
+def debug_dump(page, name: str) -> str:
+    """Saves the page's HTML + a screenshot for tuning selectors; returns the html path."""
+    html_path = HERE / f"debug_{name}.html"
+    try:
+        html_path.write_text(page.content(), encoding="utf-8")
+        page.screenshot(path=str(HERE / f"debug_{name}.png"), full_page=True)
+    except Exception:
+        pass
+    return str(html_path)
+
+
+def open_browser(playwright):
+    """Visible Chromium with the saved Craigslist session; waits for a by-hand login if the
+    session is missing or dead, then re-saves it. Caller closes `browser` and stops playwright."""
+    browser = playwright.chromium.launch(headless=False)
+    context = browser.new_context(storage_state=str(SESSION_FILE)) if SESSION_FILE.exists() else browser.new_context()
+    page = context.new_page()
+
+    def logged_in() -> bool:
+        page.goto(ACCOUNT_URL, wait_until="domcontentloaded")
+        if page.locator("input[type=password]").count():
+            return False
+        return page.url.startswith("https://accounts.craigslist.org/login/home")
+
+    while not logged_in():
+        if not page.url.startswith(LOGIN_URL):
+            page.goto(LOGIN_URL, wait_until="domcontentloaded")
+        input("\nCraigslist isn't logged in. Log in in the browser window, then press Enter here.")
+    context.storage_state(path=str(SESSION_FILE))
+    page.close()
+    return browser, context
+
+
+def _step(page) -> str:
+    match = re.search(r"[?&]s=([a-z]+)", page.url)
+    return match.group(1) if match else ""
+
+
+def _wait_for_step_change(page, old_step: str, timeout_s: float = 45) -> str:
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        page.wait_for_timeout(500)
+        step = _step(page)
+        if step != old_step:
+            return step
+    return _step(page)
+
+
+def _page_errors(page) -> str:
+    try:
+        texts = page.locator(".error, .errormsg, .err, .validation-error, [class*=error]:visible").all_inner_texts()
+        return " | ".join(t.strip() for t in texts if t.strip())[:400]
+    except Exception:
+        return ""
+
+
+# ---- photos ----------------------------------------------------------------------------------
+
+def download_images(image_urls: list[str]) -> list[str]:
+    """Same fixes as ccg-fbm-sync: frame 0 of iPhone MPO files, EXIF rotation baked in, long
+    edge capped at 2048px. Up to Craigslist's 24 photos."""
+    tmp_dir = tempfile.mkdtemp(prefix="cl_post_")
+    paths: list[str] = []
+    for i, url in enumerate(image_urls[:CL_MAX_PHOTOS]):
+        try:
+            resp = requests.get(url, timeout=30)
+            resp.raise_for_status()
+        except requests.RequestException as error:
+            print(f"  Couldn't download image {i} ({url}): {error}")
+            continue
+        path = str(Path(tmp_dir) / f"photo_{i:02d}.jpg")
+        try:
+            img = Image.open(io.BytesIO(resp.content))
+            img.seek(0)
+            img = ImageOps.exif_transpose(img)
+            if img.mode != "RGB":
+                img = img.convert("RGB")
+            img.thumbnail((MAX_PHOTO_DIMENSION, MAX_PHOTO_DIMENSION), Image.LANCZOS)
+            img.save(path, "JPEG", quality=90)
+        except Exception as error:
+            print(f"  Couldn't re-encode image {i}, using the raw file: {error}")
+            Path(path).write_bytes(resp.content)
+        paths.append(path)
+    return paths
+
+
+def _uploaded_count(page) -> int:
+    return page.evaluate(
+        """() => document.querySelectorAll(
+             '.imgbox img, .imgwrap img, figure img, img[src*="images.craigslist.org"], img[src^="blob:"]'
+           ).length"""
+    )
+
+
+def _upload_images(page, paths: list[str]) -> bool:
+    if not paths:
+        return True
+    file_input = page.locator("input[type=file]").first
+    file_input.set_input_files(paths)
+    deadline = time.time() + 30 + 10 * len(paths)
+    last = -1
+    while time.time() < deadline:
+        page.wait_for_timeout(1000)
+        count = _uploaded_count(page)
+        if count != last:
+            last = count
+        if count >= len(paths) and not page.locator("#cancelUpload:visible").count():
+            return True
+    print(f"  [photos] only {last} of {len(paths)} showed as uploaded.")
+    return last > 0
+
+
+# ---- the posting form --------------------------------------------------------------------------
+
+def _check(page, name: str, on: bool = True) -> None:
+    box = page.locator(f"input[name={name}]").first
+    if box.count() and box.is_visible():
+        if box.is_checked() != on:
+            box.click()
+
+
+def _fill_if_present(page, selector: str, value: str) -> None:
+    el = page.locator(selector).first
+    if el.count() and el.is_visible():
+        el.fill(value)
+
+
+def fill_edit_form(page, *, title: str, price: int, body: str, make: str = "", model: str = "",
+                   condition: str = "", full: bool = True) -> None:
+    """Fills ?s=edit. `full=False` (editing a live post) touches only title, price and body."""
+    page.fill("#PostingTitle", title)
+    page.fill("input[name=price]", str(price))
+    page.fill("#PostingBody", body)
+    if not full:
+        return
+    s = settings()
+    _fill_if_present(page, "#geographic_area", s["area"])
+    _fill_if_present(page, "#postal_code", s["zip"])
+    _fill_if_present(page, "input[name=sale_manufacturer]", make)
+    _fill_if_present(page, "input[name=sale_model]", model)
+    if condition:
+        # The real <select> is hidden behind a jQuery UI selectmenu: set it directly, then
+        # refresh the widget so what's shown matches.
+        page.select_option("select[name=condition]", condition, force=True)
+        page.evaluate(
+            """() => { const s = document.querySelector('select[name=condition]');
+                 s.dispatchEvent(new Event('change', { bubbles: true }));
+                 if (window.jQuery && jQuery(s).selectmenu) { try { jQuery(s).selectmenu('refresh'); } catch (e) {} } }"""
+        )
+    relay = page.locator("input[name=Privacy][value=C]")
+    if relay.count() and relay.first.is_visible():
+        relay.first.check()
+    email = page.locator("input[name=FromEMail]").first
+    if email.count() and email.is_visible() and not email.input_value().strip():
+        input("  Craigslist wants an email address on the form — type it in the browser, then press Enter here.")
+    _check(page, "show_phone_ok", True)
+    page.wait_for_timeout(300)
+    _check(page, "contact_phone_ok", True)
+    _check(page, "contact_text_ok", True)
+    _fill_if_present(page, "input[name=contact_phone]", s["phone"])
+    if s["contact_name"]:
+        _fill_if_present(page, "input[name=contact_name]", s["contact_name"])
+
+
+def _submit_edit(page) -> bool:
+    page.locator("button[name=go]").last.click()
+    step = _wait_for_step_change(page, "edit")
+    if step == "edit":
+        # The first click sometimes only shows the "Updating posting" overlay — try once more.
+        page.locator("button[name=go]").last.click()
+        step = _wait_for_step_change(page, "edit")
+    if step == "edit":
+        print(f"  [form] Craigslist kept the form open: {_page_errors(page) or 'no error text found'}")
+        return False
+    return True
+
+
+def _pass_location_steps(page) -> None:
+    """A map / location-confirm step can appear between edit and images; just continue."""
+    for _ in range(3):
+        step = _step(page)
+        if step in ("editimage", "preview", ""):
+            return
+        btn = page.locator("button[name=go], button.continue, button:has-text('continue')").last
+        if not btn.count():
+            return
+        btn.click()
+        _wait_for_step_change(page, step, 20)
+
+
+# ---- after the preview -----------------------------------------------------------------------
+
+_POST_ID_PATTERNS = [
+    re.compile(r"post(?:ing)?\s*id[:\s#]*(\d{8,12})", re.I),
+    re.compile(r"/manage/(\d{8,12})"),
+    re.compile(r"/(\d{8,12})\.html"),
+]
+
+
+def _find_post_id(page) -> str | None:
+    try:
+        html = page.content()
+    except Exception:
+        return None
+    for pattern in _POST_ID_PATTERNS:
+        match = pattern.search(html)
+        if match:
+            return match.group(1)
+    return None
+
+
+def _looks_like_payment(page) -> bool:
+    text = page.inner_text("body").lower()
+    return ("card" in text or "payment" in text or "billing" in text) and ("$" in text) and _step(page) != "preview"
+
+
+def _pay_with_saved_card(page) -> bool:
+    """Clicks through Craigslist's payment page with the card saved on the account. Only acts
+    when the page shows the $5.00 fee and nothing larger, a saved card can be picked, and there
+    is exactly one pay/purchase button; otherwise hands over to David in the browser."""
+    text = page.inner_text("body")
+    amounts = {a for a in re.findall(r"\$\s?(\d+(?:\.\d{2})?)", text)}
+    too_much = [a for a in amounts if float(a) > 5.0]
+    saved = page.locator("input[type=radio][name*=card i], input[type=radio][value*=card i], input[type=radio][name*=payment i]")
+    buttons = page.locator(
+        "button:has-text('pay'), button:has-text('purchase'), button:has-text('place order'), "
+        "input[type=submit][value*='pay' i], input[type=submit][value*='purchase' i]"
+    )
+    visible_buttons = [b for b in buttons.all() if b.is_visible()]
+    if DEALER_FEE.lstrip("$") not in "".join(amounts) or too_much or len(visible_buttons) != 1:
+        path = debug_dump(page, "payment")
+        print(f"  [payment] Not sure about this payment page (saved to {path}).")
+        input("  Finish paying in the browser yourself, then press Enter here.")
+        return True
+    if saved.count() and not any(r.is_checked() for r in saved.all()):
+        saved.first.check()
+    print(f"  Paying {DEALER_FEE} with the saved card...")
+    visible_buttons[0].click()
+    page.wait_for_load_state("domcontentloaded")
+    page.wait_for_timeout(3000)
+    return True
+
+
+def _publish_from_preview(page, *, allow_payment: bool) -> str | None:
+    """On ?s=preview: clicks Publish (falls back to the draft bar's Continue), handles the
+    dealer payment page, and returns the new post id if it can be read from what follows."""
+    btn = page.locator("button:has-text('publish'), input[type=submit][value*='publish' i]").last
+    if not btn.count():
+        btn = page.locator("button[name=go]").first
+    btn.click()
+    page.wait_for_load_state("domcontentloaded")
+    page.wait_for_timeout(2500)
+    for _ in range(4):
+        post_id = _find_post_id(page)
+        if post_id:
+            return post_id
+        if _looks_like_payment(page):
+            if not allow_payment:
+                path = debug_dump(page, "unexpected_payment")
+                print(f"  [payment] Craigslist is asking for payment, which this step shouldn't need (saved to {path}). Not paying.")
+                return None
+            _pay_with_saved_card(page)
+            continue
+        page.wait_for_timeout(2000)
+    return _find_post_id(page)
+
+
+# ---- create ----------------------------------------------------------------------------------
+
+@dataclass
+class PostResult:
+    ok: bool
+    post_id: str | None = None
+    message: str = ""
+
+
+def create_posting(context, *, post_type: str, title: str, price: int, body: str, make: str,
+                   model: str, condition: str, image_paths: list[str], dry_run: bool = False) -> PostResult:
+    """Posts one item in Denver > for sale > musical instruments (by owner or by dealer).
+    `dry_run` stops at the preview without publishing (the draft is just abandoned)."""
+    page = context.new_page()
+    try:
+        page.goto(POST_START_URL, wait_until="domcontentloaded")
+        page.check(f"input[name=id][value={POST_TYPE_CODES[post_type]}]")
+        page.click("button[name=go]")
+        _wait_for_step_change(page, "type", 20)
+        page.get_by_role("radio", name=CATEGORY_NAME, exact=True).check()
+        page.click("button[name=go]")
+        if _wait_for_step_change(page, "cat", 20) != "edit":
+            return PostResult(False, message=f"Didn't reach the posting form ({debug_dump(page, 'create_cat')}).")
+
+        fill_edit_form(page, title=title, price=price, body=body, make=make, model=model, condition=condition)
+        if not _submit_edit(page):
+            return PostResult(False, message=f"Form not accepted ({debug_dump(page, 'create_edit')}).")
+        _pass_location_steps(page)
+
+        if _step(page) == "editimage":
+            if not _upload_images(page, image_paths):
+                return PostResult(False, message=f"Photos didn't upload ({debug_dump(page, 'create_images')}).")
+            page.locator("#doneWithImages, button:has-text('done with images')").first.click()
+            _wait_for_step_change(page, "editimage", 30)
+
+        if _step(page) != "preview":
+            return PostResult(False, message=f"Didn't reach the preview ({debug_dump(page, 'create_preview')}).")
+        if post_type == "dealer" and DEALER_FEE not in page.inner_text("body"):
+            print(f"  [warning] The preview doesn't show the expected {DEALER_FEE} fee.")
+        if dry_run:
+            input("  Dry run: stopped at the preview (nothing published). Press Enter to close it.")
+            return PostResult(False, message="dry run")
+
+        post_id = _publish_from_preview(page, allow_payment=(post_type == "dealer"))
+        if post_id:
+            return PostResult(True, post_id)
+        path = debug_dump(page, "create_after_publish")
+        return PostResult(True, None, f"Published(?) but the post id wasn't on the page ({path}).")
+    finally:
+        page.close()
+
+
+# ---- account postings ------------------------------------------------------------------------
+
+@dataclass
+class ClPosting:
+    post_id: str
+    title: str
+    status: str  # active / expired / deleted / flagged / removed / pending / unknown
+    actions: set = field(default_factory=set)  # e.g. {"display", "edit", "delete", "renew", "repost"}
+
+    @property
+    def is_live(self) -> bool:
+        return self.status == "active"
+
+
+_STATUS_WORDS = ["active", "expired", "deleted", "flagged", "removed", "pending", "draft"]
+
+_ACCOUNT_JS = r"""() => {
+  const byId = new Map();
+  const idFrom = (s) => { const m = (s || '').match(/(?:manage\/|[?&]postingID=|\/)(\d{8,12})(?:\b|\.html)/); return m ? m[1] : null; };
+  const rowOf = (el) => el.closest('tr') || el.closest('li') || el.closest('[class*=posting]') || el.parentElement;
+  const add = (id, row, action) => {
+    if (!id) return;
+    let p = byId.get(id);
+    if (!p) { p = { id, rows: new Set(), actions: new Set() }; byId.set(id, p); }
+    if (row) p.rows.add(row);
+    if (action) p.actions.add(action.trim().toLowerCase());
+  };
+  document.querySelectorAll('form').forEach((f) => {
+    const id = idFrom(f.getAttribute('action'));
+    if (!id) return;
+    const actionInput = f.querySelector('input[name=action]');
+    const btn = f.querySelector('button, input[type=submit]');
+    const action = (actionInput && actionInput.value) || (btn && (btn.value || btn.innerText)) || '';
+    add(id, rowOf(f), action);
+  });
+  document.querySelectorAll('a[href]').forEach((a) => {
+    const href = a.getAttribute('href');
+    const id = idFrom(href);
+    if (!id) return;
+    const m = href.match(/[?&]action=([a-z]+)/i);
+    add(id, rowOf(a), m ? m[1] : null);
+  });
+  return [...byId.values()].map((p) => {
+    const row = [...p.rows][0];
+    const text = row ? row.innerText.replace(/\s+/g, ' ').trim() : '';
+    let title = '';
+    if (row) {
+      const t = row.querySelector('.title, td.title, [class*=title] a, a[href*=".html"]');
+      title = t ? t.innerText.trim() : '';
+    }
+    const statusCell = row && row.querySelector('.status, td.status, [class*=status]');
+    return { id: p.id, title, status: statusCell ? statusCell.innerText.trim() : '', text, actions: [...p.actions] };
+  });
+}"""
+
+
+def _status_from(status_text: str, row_text: str) -> str:
+    for source in (status_text, row_text):
+        low = (source or "").lower()
+        for word in _STATUS_WORDS:
+            if word in low:
+                return word
+    return "unknown"
+
+
+def read_account_postings(context) -> list[ClPosting]:
+    """Every posting on the account's postings page (follows "next" pages). Selectors are
+    guesses until the first live run; if nothing is recognized the page is saved for tuning."""
+    page = context.new_page()
+    postings: dict[str, ClPosting] = {}
+    try:
+        url: str | None = ACCOUNT_URL
+        for _ in range(30):
+            if not url:
+                break
+            page.goto(url, wait_until="domcontentloaded")
+            page.wait_for_timeout(1000)
+            for raw in page.evaluate(_ACCOUNT_JS):
+                actions = {a.split()[0] for a in raw["actions"] if a}
+                posting = postings.get(raw["id"]) or ClPosting(raw["id"], raw["title"], _status_from(raw["status"], raw["text"]))
+                posting.actions |= actions
+                if not posting.title:
+                    posting.title = raw["title"]
+                postings[raw["id"]] = posting
+            nxt = page.locator("a:has-text('next'), a[rel=next]").first
+            url = nxt.get_attribute("href") if nxt.count() else None
+            if url and url.startswith("/"):
+                url = "https://accounts.craigslist.org" + url
+        if not postings:
+            path = debug_dump(page, "account")
+            print(f"  [account] No postings recognized on the account page (saved to {path}).")
+        return list(postings.values())
+    finally:
+        page.close()
+
+
+# ---- manage actions (delete / renew / repost / edit) ----------------------------------------
+
+_ACTION_WORDS = {
+    "delete": re.compile(r"\bdelete\b", re.I),
+    "renew": re.compile(r"\brenew\b", re.I),
+    "repost": re.compile(r"\brepost\b", re.I),
+    "edit": re.compile(r"\bedit\b", re.I),
+}
+_DONE_WORDS = {
+    "delete": re.compile(r"has been deleted|was deleted|\bdeleted\b", re.I),
+    "renew": re.compile(r"has been renewed|was renewed|\brenewed\b", re.I),
+}
+
+
+def _click_action(page, action: str) -> bool:
+    pattern = _ACTION_WORDS[action]
+    candidates = page.locator("button, input[type=submit], a")
+    for el in candidates.all():
+        try:
+            if not el.is_visible():
+                continue
+            label = (el.inner_text() or el.get_attribute("value") or "").strip()
+            if label and pattern.search(label) and len(label) < 40:
+                el.click()
+                page.wait_for_load_state("domcontentloaded")
+                page.wait_for_timeout(1500)
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def manage_action(context, post_id: str, action: str) -> PostResult:
+    """delete or renew a posting from its manage page. Clicks a second matching button if
+    Craigslist asks to confirm."""
+    page = context.new_page()
+    try:
+        page.goto(MANAGE_URL.format(id=post_id), wait_until="domcontentloaded")
+        if not _click_action(page, action):
+            return PostResult(False, post_id, f"No '{action}' button on the manage page ({debug_dump(page, f'manage_{action}')}).")
+        if not _DONE_WORDS[action].search(page.inner_text("body")):
+            _click_action(page, action)  # confirmation step, if any
+        if _DONE_WORDS[action].search(page.inner_text("body")):
+            return PostResult(True, post_id)
+        return PostResult(False, post_id, f"Couldn't confirm the {action} ({debug_dump(page, f'manage_{action}_after')}).")
+    finally:
+        page.close()
+
+
+def _finish_edit_flow(page, *, allow_payment: bool) -> str | None:
+    """From the edit form through images and preview to publish. Returns the post id shown
+    afterwards (for an edit it's the same id; for a repost it's the new one)."""
+    if not _submit_edit(page):
+        return None
+    _pass_location_steps(page)
+    if _step(page) == "editimage":
+        page.locator("#doneWithImages, button:has-text('done with images')").first.click()
+        _wait_for_step_change(page, "editimage", 30)
+    if _step(page) == "preview":
+        return _publish_from_preview(page, allow_payment=allow_payment)
+    return _find_post_id(page)
+
+
+def edit_posting(context, post_id: str, *, title: str, price: int, body: str) -> PostResult:
+    """Edits a live post in place: title, price and description only. Never pays."""
+    page = context.new_page()
+    try:
+        page.goto(MANAGE_URL.format(id=post_id), wait_until="domcontentloaded")
+        if not _click_action(page, "edit"):
+            return PostResult(False, post_id, f"No 'edit' button ({debug_dump(page, 'manage_edit')}).")
+        if _step(page) != "edit":
+            _wait_for_step_change(page, _step(page), 15)
+        if not page.locator("#PostingTitle").count():
+            return PostResult(False, post_id, f"Edit form didn't open ({debug_dump(page, 'manage_edit_form')}).")
+        fill_edit_form(page, title=title, price=price, body=body, full=False)
+        _finish_edit_flow(page, allow_payment=False)
+        live = read_live_post(post_id)
+        if live and live.get("title") == title:
+            return PostResult(True, post_id)
+        return PostResult(False, post_id, f"Edit not confirmed on the live post ({debug_dump(page, 'manage_edit_after')}).")
+    finally:
+        page.close()
+
+
+def repost_free(context, post_id: str) -> PostResult:
+    """Reposts an expired OWNER post (free). Craigslist gives it a new post id. Refuses to pay
+    if a payment page shows up."""
+    page = context.new_page()
+    try:
+        page.goto(MANAGE_URL.format(id=post_id), wait_until="domcontentloaded")
+        if not _click_action(page, "repost"):
+            return PostResult(False, post_id, f"No 'repost' button ({debug_dump(page, 'manage_repost')}).")
+        if page.locator("#PostingTitle").count() or _step(page) == "edit":
+            new_id = _finish_edit_flow(page, allow_payment=False)
+        else:
+            new_id = _find_post_id(page)
+        if new_id and new_id != post_id:
+            return PostResult(True, new_id)
+        return PostResult(False, None, f"Repost not confirmed / new id not found ({debug_dump(page, 'manage_repost_after')}).")
+    finally:
+        page.close()
+
+
+# ---- reading a live post (no login) ----------------------------------------------------------
+
+def read_live_post(post_id: str) -> dict | None:
+    """Title and price from the public post page, or None if it isn't up."""
+    try:
+        resp = requests.get(POST_URL.format(id=post_id), headers=BROWSER_HEADERS, timeout=20)
+    except requests.RequestException:
+        return None
+    if resp.status_code != 200:
+        return None
+    html = resp.text
+    title_match = re.search(r'id="titletextonly"[^>]*>([^<]*)<', html)
+    price_match = re.search(r'class="price"[^>]*>\s*\$([\d,]+)', html)
+    if not title_match:
+        return None
+    from html import unescape
+    return {
+        "title": unescape(title_match.group(1)).strip(),
+        "price": int(price_match.group(1).replace(",", "")) if price_match else None,
+    }
