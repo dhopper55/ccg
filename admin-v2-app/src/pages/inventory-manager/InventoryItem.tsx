@@ -1090,6 +1090,23 @@ function FbmListingLink({ fbListingId }: { fbListingId: string }) {
   );
 }
 
+function ReverbListingLink({ reverbListingId }: { reverbListingId: string }) {
+  return (
+    <Tooltip title="Open Reverb listing">
+      <IconButton
+        size="small"
+        component="a"
+        href={`https://reverb.com/item/${encodeURIComponent(reverbListingId)}`}
+        target="_blank"
+        rel="noopener noreferrer"
+        aria-label="Open Reverb listing"
+      >
+        <Box component="img" src="/images/reverb-icon.svg" alt="" sx={{ width: 18, height: 18 }} />
+      </IconButton>
+    </Tooltip>
+  );
+}
+
 // The item's Gear Exchange link (system-managed by gx-add / gx-remove and GX webhooks).
 type GxListingInfo = {
   gxListingId: number;
@@ -4432,15 +4449,59 @@ const InventoryItem = () => {
                           onChange={(next) => setField('salesChannelNextdoor', next)}
                         />
                         <FlagChip label="Other" checked={form.salesChannelOther} onChange={(next) => setField('salesChannelOther', next)} />
+                      </Stack>
+                      {/* Reverb: status chip, listing link, add/delete + shipping */}
+                      <Stack direction="row" sx={{ gap: 1, flexWrap: 'wrap', alignItems: 'center', mt: 1.5 }}>
                         <FlagChip
                           label="Reverb"
                           checked={form.salesChannelReverb}
-                          tooltip="Set automatically by the Add to Reverb / Delete From Reverb button below."
+                          tooltip="Set automatically by the Add to Reverb / Delete From Reverb button on this row."
                         />
+                        {form.reverbListingId ? <ReverbListingLink reverbListingId={form.reverbListingId} /> : null}
+                      <Tooltip title={mode !== 'edit' ? 'Save the item first before listing it on Reverb.' : ''}>
+                        <span>
+                          <Button
+                            size="small"
+                            variant="contained"
+                            disabled={mode !== 'edit' || isReverbActionPending}
+                            onClick={handleReverbToggle}
+                            startIcon={
+                              isReverbActionPending ? (
+                                <CircularProgress color="inherit" size={16} />
+                              ) : (
+                                <Box component="img" src="/images/reverb-icon.svg" alt="" sx={{ width: 16, height: 16 }} />
+                              )
+                            }
+                            sx={mode === 'edit' ? {
+                              bgcolor: form.reverbListingId ? 'error.main' : 'warning.main',
+                              color: '#fff',
+                              '&:hover': { bgcolor: form.reverbListingId ? 'error.dark' : 'warning.dark' },
+                            } : undefined}
+                          >
+                            {isReverbActionPending
+                              ? 'Working...'
+                              : (form.reverbListingId ? 'Delete From Reverb' : 'Add to Reverb')}
+                          </Button>
+                        </span>
+                      </Tooltip>
+                      {mode === 'edit' && form.reverbListingId ? (
+                        <Button
+                          size="small"
+                          variant="outlined"
+                          color="warning"
+                          onClick={() => setReverbShippingOpen(true)}
+                          startIcon={<Box component="img" src="/images/reverb-icon.svg" alt="" sx={{ width: 16, height: 16 }} />}
+                        >
+                          Reverb Shipping
+                        </Button>
+                      ) : null}
+                      </Stack>
+                      {/* Gear Exchange */}
+                      <Stack direction="row" sx={{ gap: 1, flexWrap: 'wrap', alignItems: 'center', mt: 1.5 }}>
                         <FlagChip
                           label="Gear Exch."
                           checked={Boolean(gxListing)}
-                          tooltip="Set automatically by the Add to GX / Delete From GX button below."
+                          tooltip="Set automatically by the Add to GX / Delete From GX button on this row."
                         />
                         {gxListing ? (
                           <>
@@ -4453,8 +4514,44 @@ const InventoryItem = () => {
                             <GxListingLink gxListingId={gxListing.gxListingId} title={form.saleTitle} brand={form.brand} />
                           </>
                         ) : null}
+                      <Tooltip title={mode !== 'edit' ? 'Save the item first before listing it on Gear Exchange.' : (gxListing?.lastError ? `Last GX error: ${gxListing.lastError}` : '')}>
+                        <span>
+                          <Button
+                            size="small"
+                            variant="contained"
+                            disabled={mode !== 'edit' || isGxActionPending}
+                            onClick={() => void handleGxToggle()}
+                            startIcon={
+                              isGxActionPending ? (
+                                <CircularProgress color="inherit" size={16} />
+                              ) : (
+                                <Box component="img" src="/images/gx-icon-white.svg" alt="" sx={{ width: 16, height: 16 }} />
+                              )
+                            }
+                            sx={mode === 'edit' ? {
+                              bgcolor: gxListing ? 'error.main' : '#1F2A44',
+                              color: '#fff',
+                              '&:hover': { bgcolor: gxListing ? 'error.dark' : '#141C2F' },
+                            } : undefined}
+                          >
+                            {isGxActionPending ? 'Working...' : (gxListing ? 'Delete From GX' : 'Add to GX')}
+                          </Button>
+                        </span>
+                      </Tooltip>
+                      {gxListing?.gxStatus === 'draft' ? (
+                        <Button
+                          size="small"
+                          variant="outlined"
+                          disabled={isGxActionPending}
+                          onClick={() => void handleGxPublish()}
+                          startIcon={<Box component="img" src="/images/gx-icon.svg" alt="" sx={{ width: 16, height: 16 }} />}
+                        >
+                          Publish on GX
+                        </Button>
+                      ) : null}
                       </Stack>
-                      <Stack direction="row" sx={{ alignItems: 'center', gap: 0.5, mt: 1.5 }}>
+                      {/* Facebook Marketplace */}
+                      <Stack direction="row" sx={{ gap: 1, flexWrap: 'wrap', alignItems: 'center', mt: 1.5 }}>
                         <TextField
                           size="small"
                           label="FBM Listing ID"
@@ -4463,8 +4560,52 @@ const InventoryItem = () => {
                           sx={{ width: { xs: 1, sm: 260 } }}
                         />
                         <FbmListingLink fbListingId={form.fbListingId} />
+                      {form.fbListingId.trim() ? null : FBM_VIA_AGENT && fbmAddPending ? (
+                        <Chip
+                          size="small"
+                          color="info"
+                          variant="outlined"
+                          icon={<CircularProgress size={12} />}
+                          label={fbmStatus?.add?.status === 'claimed' ? 'FBM: publishing…' : 'FBM: queued for agent'}
+                        />
+                      ) : (
+                        <Tooltip title={mode !== 'edit' ? 'Save the item first before listing it on FBM.' : ''}>
+                          <span>
+                            <Button
+                              size="small"
+                              variant="contained"
+                              disabled={mode !== 'edit' || isFbmAddPending}
+                              onClick={() => (FBM_VIA_AGENT ? void handleFbmAdd() : setFbmCommandOpen(true))}
+                              startIcon={
+                                isFbmAddPending ? (
+                                  <CircularProgress color="inherit" size={16} />
+                                ) : (
+                                  <Box component="img" src="/images/fb.png" alt="" sx={{ width: 16, height: 16 }} />
+                                )
+                              }
+                              sx={mode === 'edit' ? { bgcolor: '#1877F2', color: '#fff', '&:hover': { bgcolor: '#166FE5' } } : undefined}
+                            >
+                              Add to FBM
+                            </Button>
+                          </span>
+                        </Tooltip>
+                      )}
                       </Stack>
-                      <Stack direction="row" sx={{ alignItems: 'center', gap: 1, mt: 1.5, flexWrap: 'wrap' }}>
+                      {FBM_VIA_AGENT && !form.fbListingId.trim() && !fbmAddPending && fbmStatus?.add?.status === 'failed' ? (
+                        <Alert severity="warning" sx={{ mt: 1 }}>
+                          Add to FBM failed
+                          {fbmStatus.add.finishedAt ? ` (${new Date(fbmStatus.add.finishedAt).toLocaleString()})` : ''}:{' '}
+                          {fbmStatus.add.error || 'unknown error'}
+                        </Alert>
+                      ) : null}
+                      {form.fbListingId.trim() && fbmStatus?.outOfSync ? (
+                        <Alert severity="warning" sx={{ mt: 1 }}>
+                          Facebook Marketplace is out of sync as of {new Date(fbmStatus.outOfSync.since).toLocaleString()}
+                          {fbmStatus.outOfSync.error ? `: ${fbmStatus.outOfSync.error}` : '.'}
+                        </Alert>
+                      ) : null}
+                      {/* Craigslist */}
+                      <Stack direction="row" sx={{ gap: 1, flexWrap: 'wrap', alignItems: 'center', mt: 1.5 }}>
                         <TextField
                           size="small"
                           label="CL Listing ID"
@@ -4511,53 +4652,6 @@ const InventoryItem = () => {
                             {formatClPostedAge(form.clPostedAt)}
                           </Typography>
                         ) : null}
-                      </Stack>
-                      {FBM_VIA_AGENT && !form.fbListingId.trim() && !fbmAddPending && fbmStatus?.add?.status === 'failed' ? (
-                        <Alert severity="warning" sx={{ mt: 1 }}>
-                          Add to FBM failed
-                          {fbmStatus.add.finishedAt ? ` (${new Date(fbmStatus.add.finishedAt).toLocaleString()})` : ''}:{' '}
-                          {fbmStatus.add.error || 'unknown error'}
-                        </Alert>
-                      ) : null}
-                      {form.fbListingId.trim() && fbmStatus?.outOfSync ? (
-                        <Alert severity="warning" sx={{ mt: 1 }}>
-                          Facebook Marketplace is out of sync as of {new Date(fbmStatus.outOfSync.since).toLocaleString()}
-                          {fbmStatus.outOfSync.error ? `: ${fbmStatus.outOfSync.error}` : '.'}
-                        </Alert>
-                      ) : null}
-                    </Box>
-
-                    <Stack direction="row" sx={{ gap: 1, flexWrap: 'wrap' }}>
-                      {form.fbListingId.trim() ? null : FBM_VIA_AGENT && fbmAddPending ? (
-                        <Chip
-                          size="small"
-                          color="info"
-                          variant="outlined"
-                          icon={<CircularProgress size={12} />}
-                          label={fbmStatus?.add?.status === 'claimed' ? 'FBM: publishing…' : 'FBM: queued for agent'}
-                        />
-                      ) : (
-                        <Tooltip title={mode !== 'edit' ? 'Save the item first before listing it on FBM.' : ''}>
-                          <span>
-                            <Button
-                              size="small"
-                              variant="contained"
-                              disabled={mode !== 'edit' || isFbmAddPending}
-                              onClick={() => (FBM_VIA_AGENT ? void handleFbmAdd() : setFbmCommandOpen(true))}
-                              startIcon={
-                                isFbmAddPending ? (
-                                  <CircularProgress color="inherit" size={16} />
-                                ) : (
-                                  <Box component="img" src="/images/fb.png" alt="" sx={{ width: 16, height: 16 }} />
-                                )
-                              }
-                              sx={mode === 'edit' ? { bgcolor: '#1877F2', color: '#fff', '&:hover': { bgcolor: '#166FE5' } } : undefined}
-                            >
-                              Add to FBM
-                            </Button>
-                          </span>
-                        </Tooltip>
-                      )}
                       {form.clListingId.trim() ? null : (
                         <Tooltip title={mode !== 'edit' ? 'Save the item first before listing it on Craigslist.' : ''}>
                           <span>
@@ -4574,79 +4668,8 @@ const InventoryItem = () => {
                           </span>
                         </Tooltip>
                       )}
-                      <Tooltip title={mode !== 'edit' ? 'Save the item first before listing it on Reverb.' : ''}>
-                        <span>
-                          <Button
-                            size="small"
-                            variant="contained"
-                            disabled={mode !== 'edit' || isReverbActionPending}
-                            onClick={handleReverbToggle}
-                            startIcon={
-                              isReverbActionPending ? (
-                                <CircularProgress color="inherit" size={16} />
-                              ) : (
-                                <Box component="img" src="/images/reverb-icon.svg" alt="" sx={{ width: 16, height: 16 }} />
-                              )
-                            }
-                            sx={mode === 'edit' ? {
-                              bgcolor: form.reverbListingId ? 'error.main' : 'warning.main',
-                              color: '#fff',
-                              '&:hover': { bgcolor: form.reverbListingId ? 'error.dark' : 'warning.dark' },
-                            } : undefined}
-                          >
-                            {isReverbActionPending
-                              ? 'Working...'
-                              : (form.reverbListingId ? 'Delete From Reverb' : 'Add to Reverb')}
-                          </Button>
-                        </span>
-                      </Tooltip>
-                      {mode === 'edit' && form.reverbListingId ? (
-                        <Button
-                          size="small"
-                          variant="outlined"
-                          color="warning"
-                          onClick={() => setReverbShippingOpen(true)}
-                          startIcon={<Box component="img" src="/images/reverb-icon.svg" alt="" sx={{ width: 16, height: 16 }} />}
-                        >
-                          Reverb Shipping
-                        </Button>
-                      ) : null}
-                      <Tooltip title={mode !== 'edit' ? 'Save the item first before listing it on Gear Exchange.' : (gxListing?.lastError ? `Last GX error: ${gxListing.lastError}` : '')}>
-                        <span>
-                          <Button
-                            size="small"
-                            variant="contained"
-                            disabled={mode !== 'edit' || isGxActionPending}
-                            onClick={() => void handleGxToggle()}
-                            startIcon={
-                              isGxActionPending ? (
-                                <CircularProgress color="inherit" size={16} />
-                              ) : (
-                                <Box component="img" src="/images/gx-icon-white.svg" alt="" sx={{ width: 16, height: 16 }} />
-                              )
-                            }
-                            sx={mode === 'edit' ? {
-                              bgcolor: gxListing ? 'error.main' : '#1F2A44',
-                              color: '#fff',
-                              '&:hover': { bgcolor: gxListing ? 'error.dark' : '#141C2F' },
-                            } : undefined}
-                          >
-                            {isGxActionPending ? 'Working...' : (gxListing ? 'Delete From GX' : 'Add to GX')}
-                          </Button>
-                        </span>
-                      </Tooltip>
-                      {gxListing?.gxStatus === 'draft' ? (
-                        <Button
-                          size="small"
-                          variant="outlined"
-                          disabled={isGxActionPending}
-                          onClick={() => void handleGxPublish()}
-                          startIcon={<Box component="img" src="/images/gx-icon.svg" alt="" sx={{ width: 16, height: 16 }} />}
-                        >
-                          Publish on GX
-                        </Button>
-                      ) : null}
-                    </Stack>
+                      </Stack>
+                    </Box>
 
                     <Box sx={{ pt: 2.5, borderTop: 1, borderColor: 'divider' }}>
                       <Typography variant="caption" sx={{ display: 'block', mb: 2, color: 'text.secondary', fontWeight: 600 }}>
