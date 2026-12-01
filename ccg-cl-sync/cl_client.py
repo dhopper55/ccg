@@ -45,6 +45,8 @@ POST_URL = "https://denver.craigslist.org/msg/d/x/{id}.html"
 POST_TYPE_CODES = {"owner": "fso", "dealer": "fsd"}
 CATEGORY_NAME = "musical instruments"
 CL_MAX_TITLE = 70
+# Craigslist rejects the form above this ("maximum 32 characters", seen live 2026-12-01 on model).
+CL_MAX_DETAIL = 32
 CL_MAX_PHOTOS = 24
 MAX_PHOTO_DIMENSION = 2048
 DEALER_FEE = "$5.00"
@@ -71,16 +73,26 @@ def settings() -> dict:
 
 # ---- text helpers ----------------------------------------------------------------------------
 
-def cl_title(title: str) -> str:
-    """Shortened to Craigslist's 70 characters at a word boundary, only if needed."""
-    title = " ".join((title or "").split())
-    if len(title) <= CL_MAX_TITLE:
-        return title
-    cut = title[: CL_MAX_TITLE + 1].rsplit(" ", 1)[0]
+def _shorten(text: str, limit: int) -> str:
+    """Cut at a word boundary to `limit` characters, only if needed."""
+    text = " ".join((text or "").split())
+    if len(text) <= limit:
+        return text
+    cut = text[: limit + 1].rsplit(" ", 1)[0] if " " in text[: limit + 1] else text[:limit]
     cut = cut.rstrip(" -–—,;:/|&+")
     if cut.count("(") > cut.count(")"):
         cut = cut[: cut.rfind("(")].rstrip()
     return cut
+
+
+def cl_title(title: str) -> str:
+    """Shortened to Craigslist's 70 characters at a word boundary, only if needed."""
+    return _shorten(title, CL_MAX_TITLE)
+
+
+def cl_detail(text: str) -> str:
+    """Make / model, shortened to Craigslist's 32 characters."""
+    return _shorten(text, CL_MAX_DETAIL)
 
 
 def cl_description(record: dict) -> str:
@@ -251,8 +263,8 @@ def fill_edit_form(page, *, title: str, price: int, body: str, make: str = "", m
     s = settings()
     _fill_if_present(page, "#geographic_area", s["area"])
     _fill_if_present(page, "#postal_code", s["zip"])
-    _fill_if_present(page, "input[name=sale_manufacturer]", make)
-    _fill_if_present(page, "input[name=sale_model]", model)
+    _fill_if_present(page, "input[name=sale_manufacturer]", cl_detail(make))
+    _fill_if_present(page, "input[name=sale_model]", cl_detail(model))
     if condition:
         # The real <select> is hidden behind a jQuery UI selectmenu: set it directly, then
         # refresh the widget so what's shown matches.
@@ -284,9 +296,12 @@ def _submit_edit(page) -> bool:
         # The first click sometimes only shows the "Updating posting" overlay — try once more.
         page.locator("button[name=go]").last.click()
         step = _wait_for_step_change(page, "edit")
-    if step == "edit":
+    while step == "edit":
         print(f"  [form] Craigslist kept the form open: {_page_errors(page) or 'no error text found'}")
-        return False
+        answer = input("  Fix it in the browser and click continue there, then press Enter here (or type s to skip this item): ")
+        if answer.strip().lower() == "s":
+            return False
+        step = _step(page)
     return True
 
 

@@ -65,3 +65,10 @@ def test_condition_and_price():
 def test_description():
     d = cl.cl_description({"saleDescription": "Great amp.", "serialNumber": "123", "yearRange": "unknown", "finish": "Black"})
     assert d == "Great amp.\n\nSerial #: 123\nFinish: Black"
+
+
+def test_detail_cut_to_32():
+    m = cl.cl_detail("Les Paul Custom Figured Blue Widow Custom Shop Edition")
+    assert len(m) <= 32 and m == "Les Paul Custom Figured Blue"
+    assert cl.cl_detail("Telecaster") == "Telecaster"
+    assert len(cl.cl_detail("x" * 40)) == 32
