@@ -42,7 +42,7 @@ export function parseInventorySalesChannelFilter(input: string | null): Inventor
   const normalized = (input || '').trim().toLowerCase() as InventorySalesChannelFilter;
   return INVENTORY_SALES_CHANNEL_FILTERS.has(normalized) ? normalized : '';
 }
-export type InventorySortKey = 'ccgNumber' | 'title' | 'paid' | 'private' | 'soldPrice' | 'addDate' | 'updateDate';
+export type InventorySortKey = 'ccgNumber' | 'title' | 'paid' | 'private' | 'soldPrice' | 'price' | 'addDate' | 'updateDate';
 export type InventorySortDir = 'asc' | 'desc';
 
 export type InventoryListFilters = {
@@ -75,6 +75,8 @@ export function parseInventorySortKey(input: string | null): InventorySortKey {
       return 'private';
     case 'soldPrice':
       return 'soldPrice';
+    case 'price':
+      return 'price';
     case 'addDate':
       return 'addDate';
     case 'updateDate':
@@ -131,6 +133,9 @@ export function inventoryOrderBySql(sortBy: InventorySortKey, sortDir: Inventory
       return `CASE WHEN i.private_party_value IS NULL THEN 1 ELSE 0 END ASC, COALESCE(i.private_party_value, 0) ${dir}, LOWER(i.title) ASC, i.id DESC`;
     case 'soldPrice':
       return `COALESCE(i.sold_amount, 0) ${dir}, LOWER(i.title) ASC, i.id DESC`;
+    case 'price':
+      // Sale price; unpriced items ($0 / empty) last either way. Ties: most recently modified first.
+      return `CASE WHEN COALESCE(i.sale_price, 0) <= 0 THEN 1 ELSE 0 END ASC, COALESCE(i.sale_price, 0) ${dir}, COALESCE(i.updated_at, i.created_at, '') DESC, i.id DESC`;
     case 'addDate':
       return `COALESCE(i.created_at, '') ${dir}, i.id ${dir}`;
     case 'updateDate':

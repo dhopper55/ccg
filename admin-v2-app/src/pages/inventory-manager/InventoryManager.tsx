@@ -33,7 +33,7 @@ import { useBreakpoints } from 'providers/BreakpointsProvider';
 import IconifyIcon from 'components/base/IconifyIcon';
 import paths from 'routes/paths';
 
-type InventorySortKey = 'ccgNumber' | 'title' | 'paid' | 'private' | 'addDate' | 'updateDate';
+type InventorySortKey = 'ccgNumber' | 'title' | 'paid' | 'private' | 'price' | 'addDate' | 'updateDate';
 type InventorySortDir = 'asc' | 'desc';
 
 type InventoryRecord = {
@@ -149,6 +149,8 @@ function countExtendedFilters(filters: InventoryFilters): number {
 const SORT_OPTIONS = [
   { value: 'updateDate:desc', label: 'Modified Desc' },
   { value: 'addDate:desc', label: 'Created Desc' },
+  { value: 'price:asc', label: 'Price Low to High' },
+  { value: 'price:desc', label: 'Price High to Low' },
 ] as const;
 
 // Picking "All" in the storage location multi-select clears the selection.
@@ -275,7 +277,7 @@ const InventoryManager = () => {
   });
   const [sortBy, setSortBy] = useState<InventorySortKey>(() => {
     const value = searchParams.get('sortBy');
-    return value === 'ccgNumber' || value === 'title' || value === 'paid' || value === 'private' || value === 'addDate' || value === 'updateDate'
+    return value === 'ccgNumber' || value === 'title' || value === 'paid' || value === 'private' || value === 'price' || value === 'addDate' || value === 'updateDate'
       ? value
       : 'updateDate';
   });

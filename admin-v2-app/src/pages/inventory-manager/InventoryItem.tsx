@@ -1543,6 +1543,7 @@ const InventoryItem = () => {
   const [fbmStatus, setFbmStatus] = useState<FbmItemStatus | null>(null);
   const [isFbmAddPending, setIsFbmAddPending] = useState(false);
   const [fbmCommandOpen, setFbmCommandOpen] = useState(false);
+  const [clCommandOpen, setClCommandOpen] = useState(false);
   const [isFindingNextEval, setIsFindingNextEval] = useState(false);
   const [noEvalDialogOpen, setNoEvalDialogOpen] = useState(false);
   const [reverbWizardOpen, setReverbWizardOpen] = useState(false);
@@ -3067,6 +3068,15 @@ const InventoryItem = () => {
     });
   };
 
+  // Add to CL: copy a terminal command that runs ccg-cl-sync for just this item.
+  const clSyncCommand = `cd /Users/dhp/Documents/Code/ccg/ccg-cl-sync && ./venv/bin/python add_all.py --ccg-id ${getSavableCcgNumber(form.ccgNumber) || editId || ''}`;
+
+  const handleCopyClCommand = () => {
+    void navigator.clipboard.writeText(clSyncCommand).then(() => {
+      enqueueSnackbar('Command copied.', { variant: 'success' });
+    });
+  };
+
   // Facebook Marketplace via the CCG Agent: "Add to FBM" queues an fbm.add job; saves queue
   // fbm.update automatically (Worker side). This shows the job state and any out-of-sync warning.
   const loadFbmStatus = useCallback(async () => {
@@ -4547,6 +4557,22 @@ const InventoryItem = () => {
                           </span>
                         </Tooltip>
                       )}
+                      {form.clListingId.trim() ? null : (
+                        <Tooltip title={mode !== 'edit' ? 'Save the item first before listing it on Craigslist.' : ''}>
+                          <span>
+                            <Button
+                              size="small"
+                              variant="contained"
+                              disabled={mode !== 'edit'}
+                              onClick={() => setClCommandOpen(true)}
+                              startIcon={<Box component="img" src="/images/cl.png" alt="" sx={{ width: 16, height: 16, borderRadius: '2px' }} />}
+                              sx={mode === 'edit' ? { bgcolor: '#5A1E9C', color: '#fff', '&:hover': { bgcolor: '#4A1782' } } : undefined}
+                            >
+                              Add to CL
+                            </Button>
+                          </span>
+                        </Tooltip>
+                      )}
                       <Tooltip title={mode !== 'edit' ? 'Save the item first before listing it on Reverb.' : ''}>
                         <span>
                           <Button
@@ -5346,6 +5372,35 @@ const InventoryItem = () => {
             Copy
           </Button>
           <Button variant="contained" onClick={() => setFbmCommandOpen(false)}>
+            Close
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog open={clCommandOpen} onClose={() => setClCommandOpen(false)} fullWidth maxWidth="md">
+        <DialogTitle>Add to CL</DialogTitle>
+        <DialogContent dividers>
+          <Stack spacing={2}>
+            <DialogContentText>
+              Run this command locally to launch the Craigslist sync tool for this listing. It asks
+              By owner (free) or By dealer ($5), posts it, and links the post id here.
+            </DialogContentText>
+            <TextField
+              fullWidth
+              multiline
+              value={clSyncCommand}
+              slotProps={{
+                input: { readOnly: true, sx: { fontFamily: 'monospace', fontSize: 13 } },
+              }}
+              onFocus={(event) => event.target.select()}
+            />
+          </Stack>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={handleCopyClCommand} startIcon={<IconifyIcon icon="material-symbols:content-copy-outline-rounded" />}>
+            Copy
+          </Button>
+          <Button variant="contained" onClick={() => setClCommandOpen(false)}>
             Close
           </Button>
         </DialogActions>
