@@ -262,8 +262,14 @@ def _fill_if_present(page, selector: str, value: str) -> None:
 
 
 def fill_edit_form(page, *, title: str, price: int, body: str, make: str = "", model: str = "",
-                   condition: str = "", full: bool = True) -> None:
-    """Fills ?s=edit. `full=False` (editing a live post) touches only title, price and body."""
+                   condition: str = "", full: bool = True, post_type: str = "dealer") -> None:
+    """Fills ?s=edit. `full=False` (editing a live post) touches only title, price and body.
+
+    Contact (David 2026-12-01, after an owner post was blocked): dealer posts show the shop
+    phone with calls + texts; owner posts are CL mail relay ONLY — no phone, no contact name,
+    and no "more ads by this user" link (it would tie the owner post to the dealer posts).
+    "Remember contact preferences" is always off so one type's settings never carry into the
+    other."""
     page.fill("#PostingTitle", title)
     page.fill("input[name=price]", str(price))
     page.fill("#PostingBody", body)
@@ -289,6 +295,18 @@ def fill_edit_form(page, *, title: str, price: int, body: str, make: str = "", m
     email = page.locator("input[name=FromEMail]").first
     if email.count() and email.is_visible() and not email.input_value().strip():
         input("  Craigslist wants an email address on the form — type it in the browser, then press Enter here.")
+    _check(page, "save_contact_preferences", False)
+    if post_type == "owner":
+        _check(page, "see_my_other", False)
+        _check(page, "contact_phone_ok", False)
+        _check(page, "contact_text_ok", False)
+        _check(page, "show_phone_ok", False)
+        # Logged-in accounts autofill these from earlier posts; clear them even if hidden.
+        page.evaluate(
+            """() => { for (const n of ['contact_phone', 'contact_phone_extension', 'contact_name']) {
+                 const el = document.querySelector(`input[name=${n}]`); if (el) el.value = ''; } }"""
+        )
+        return
     _check(page, "show_phone_ok", True)
     page.wait_for_timeout(300)
     _check(page, "contact_phone_ok", True)
@@ -507,7 +525,8 @@ def _create_posting(page, *, post_type: str, title: str, price: int, body: str, 
     if _step(page) != "edit":
         return PostResult(False, message=f"Didn't reach the posting form ({debug_dump(page, 'create_cat')}).")
 
-    fill_edit_form(page, title=title, price=price, body=body, make=make, model=model, condition=condition)
+    fill_edit_form(page, title=title, price=price, body=body, make=make, model=model, condition=condition,
+                   post_type=post_type)
     if not _submit_edit(page):
         return PostResult(False, message=f"Form not accepted ({debug_dump(page, 'create_edit')}).")
     _pass_location_steps(page)

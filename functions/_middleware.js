@@ -145,7 +145,11 @@ function injectShopProductSeo(html, product, requestUrl, siteOrigin) {
   const imageUrl = absolutizeUrl((product.mainImage || (product.images || [])[0] || ''), siteOrigin)
     || 'https://www.coalcreekguitars.com/images/coal-creek-logo.png';
   const description = buildProductDescription(product);
-  const price = Number(product.salePrice || product.regularPrice || 0);
+  // Same rule as the Merchant Center feed (merchant.ts): a sale price only counts when it is
+  // below the regular price, so the page and the feed never disagree.
+  const regularPrice = Number(product.regularPrice || 0);
+  const salePrice = Number(product.salePrice || 0);
+  const price = salePrice > 0 && (regularPrice <= 0 || salePrice < regularPrice) ? salePrice : regularPrice;
   const isUnavailable = Boolean(product.isSold || !product.forSale);
   const jsonLd = buildProductJsonLd(product, {
     canonicalUrl,
@@ -175,7 +179,71 @@ function injectShopProductSeo(html, product, requestUrl, siteOrigin) {
     `<script type="application/ld+json">${escapeJsonScript(JSON.stringify(jsonLd))}</script>`,
   ].filter(Boolean).join('\n    ');
 
-  return output.replace('</head>', `    ${productMeta}\n  </head>`);
+  output = output.replace('</head>', `    ${productMeta}\n  </head>`);
+
+  // Put the product itself in the HTML, so Google (and anything else that doesn't run
+  // JavaScript) sees it without waiting for the React app. createRoot replaces #root's
+  // children when the app mounts, so this is only visible until then.
+  return output.replace(
+    /<div id="root">\s*<\/div>/i,
+    `<div id="root">${buildProductBodyHtml(product, { canonicalUrl, imageUrl, price, isUnavailable, categorySlug })}</div>`,
+  );
+}
+
+// Must match normalizeGoogleMerchantCondition in workers/listing-evaluator/src/shop/merchant.ts,
+// so the page and the Merchant Center feed always state the same condition.
+function productCondition(product) {
+  const value = String(product.saleCondition || '').trim().toLowerCase();
+  if (value.includes('refurb')) return { schema: 'RefurbishedCondition', label: 'Refurbished' };
+  if (value.includes('used')) return { schema: 'UsedCondition', label: 'Used' };
+  if (value === 'new') return { schema: 'NewCondition', label: 'New' };
+  return { schema: 'UsedCondition', label: 'Used' };
+}
+
+function formatUsd(amount) {
+  return `$${Number(amount).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+function buildProductBodyHtml(product, context) {
+  const name = stripText(product.saleTitle) || 'Guitars and Gear for Sale';
+  const condition = productCondition(product);
+  const regular = Number(product.regularPrice || 0);
+  const highlights = Array.isArray(product.highlights)
+    ? product.highlights.map((item) => stripText(item && item.text)).filter(Boolean)
+    : [];
+  const description = stripText(product.saleDescription);
+  const categoryName = stripText(product.primaryCategoryName || product.category);
+  const details = [
+    product.brand ? ['Brand', stripText(product.brand)] : null,
+    product.model ? ['Model', stripText(product.model)] : null,
+    product.finish ? ['Finish', stripText(product.finish)] : null,
+    ['Condition', condition.label],
+    product.ccgNumber ? ['Item #', stripText(product.ccgNumber)] : null,
+  ].filter(Boolean);
+
+  const parts = [
+    '<main style="max-width:960px;margin:0 auto;padding:24px 16px;font-family:system-ui,sans-serif;color:#18150f">',
+    '<nav><a href="/guitars-and-gear-for-sale/">Guitars &amp; Gear for Sale</a>',
+    categoryName && context.categorySlug
+      ? ` › <a href="/guitars-and-gear-for-sale/${escapeAttr(context.categorySlug)}">${escapeHtml(categoryName)}</a>`
+      : '',
+    '</nav>',
+    `<h1>${escapeHtml(name)}</h1>`,
+    context.imageUrl
+      ? `<img src="${escapeAttr(context.imageUrl)}" alt="${escapeAttr(name)}" style="max-width:100%;height:auto">`
+      : '',
+    '<p>',
+    context.price > 0 ? `<strong>${escapeHtml(formatUsd(context.price))}</strong>` : '',
+    context.price > 0 && regular > context.price ? ` <s>${escapeHtml(formatUsd(regular))}</s>` : '',
+    ` · ${escapeHtml(condition.label)} · ${context.isUnavailable ? 'Sold' : 'In stock'}`,
+    '</p>',
+    highlights.length ? `<ul>${highlights.map((text) => `<li>${escapeHtml(text)}</li>`).join('')}</ul>` : '',
+    description ? `<p>${escapeHtml(description)}</p>` : '',
+    `<dl>${details.map(([label, value]) => `<dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd>`).join('')}</dl>`,
+    '<p>Coal Creek Guitars · Englewood, CO</p>',
+    '</main>',
+  ];
+  return parts.join('');
 }
 
 function buildProductDescription(product) {
@@ -215,7 +283,7 @@ function buildProductJsonLd(product, context) {
       priceCurrency: 'USD',
       price: context.price > 0 ? context.price.toFixed(2) : undefined,
       availability: context.isUnavailable ? 'https://schema.org/SoldOut' : 'https://schema.org/InStock',
-      itemCondition: 'https://schema.org/UsedCondition',
+      itemCondition: `https://schema.org/${productCondition(product).schema}`,
     },
     positiveNotes: highlights.length > 0 ? {
       '@type': 'ItemList',
