@@ -10,3 +10,4 @@ venv/
 __pycache__/
 *.pyc
 .pytest_cache/
+last_multi_hero.jpg

@@ -493,13 +493,15 @@ def _get_to_type_step(page) -> None:
 
 
 def create_posting(context, *, post_type: str, title: str, price: int, body: str, make: str,
-                   model: str, condition: str, image_paths: list[str], dry_run: bool = False) -> PostResult:
+                   model: str, condition: str, image_paths: list[str], dry_run: bool = False,
+                   human_publish: bool = False) -> PostResult:
     """Posts one item in Denver > for sale > musical instruments (by owner or by dealer).
     `dry_run` stops at the preview without publishing (the draft is just abandoned)."""
     page = context.new_page()
     try:
         return _create_posting(page, post_type=post_type, title=title, price=price, body=body, make=make,
-                               model=model, condition=condition, image_paths=image_paths, dry_run=dry_run)
+                               model=model, condition=condition, image_paths=image_paths, dry_run=dry_run,
+                               human_publish=human_publish)
     except Exception as error:
         path = debug_dump(page, "create_error")
         return PostResult(False, message=(
@@ -511,7 +513,8 @@ def create_posting(context, *, post_type: str, title: str, price: int, body: str
 
 
 def _create_posting(page, *, post_type: str, title: str, price: int, body: str, make: str,
-                    model: str, condition: str, image_paths: list[str], dry_run: bool) -> PostResult:
+                    model: str, condition: str, image_paths: list[str], dry_run: bool,
+                    human_publish: bool = False) -> PostResult:
     page.goto(POST_START_URL, wait_until="domcontentloaded")
     _get_to_type_step(page)
     page.check(f"input[name=id][value={POST_TYPE_CODES[post_type]}]")
@@ -541,6 +544,15 @@ def _create_posting(page, *, post_type: str, title: str, price: int, body: str, 
         return PostResult(False, message=f"Didn't reach the preview ({debug_dump(page, 'create_preview')}).")
     if post_type == "dealer" and DEALER_FEE not in page.inner_text("body"):
         print(f"  [warning] The preview doesn't show the expected {DEALER_FEE} fee.")
+    if human_publish:
+        # Multi-item posts (multi.py): the tool only builds the draft; David publishes and pays.
+        print("\n  The draft is ready in the browser window. Check it over, then click continue/publish")
+        print("  and finish paying there.")
+        input("  When Craigslist shows 'Thanks for posting' / the receipt, press Enter here. ")
+        post_id = _find_post_id(page)
+        if post_id:
+            return PostResult(True, post_id)
+        return PostResult(False, None, "Couldn't read the post id from the page that's open.")
     if dry_run:
         input("  Dry run: stopped at the preview (nothing published). Press Enter to close it.")
         return PostResult(False, message="dry run")
