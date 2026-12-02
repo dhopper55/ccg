@@ -34,11 +34,14 @@ from ui import ccg_number, choose, console, find_items
 def _post_item(client: CCGClient, item_id, post_type: str, dry_run: bool) -> bool:
     record = client.get_item(item_id)
     title = cl.cl_title(cl.item_title(record))
-    image_paths = cl.download_images(client.public_image_urls(record))
+    image_urls = client.public_image_urls(record)
+    console.print(f"  Downloading {min(len(image_urls), cl.CL_MAX_PHOTOS)} photo(s)...")
+    image_paths = cl.download_images(image_urls)
     console.print(f"  {len(image_paths)} photo(s). Title on CL: {title}")
 
     # Browser only around the post (Playwright's sync loop + input() prompts don't mix well
     # for long — same pattern as ccg-fbm-sync).
+    console.print("  Opening Craigslist...")
     playwright = sync_playwright().start()
     browser, context = cl.open_browser(playwright)
     try:
@@ -117,7 +120,15 @@ def run(only_id: str | None = None, dry_run: bool = False) -> None:
                 console.print(f"  [red]Couldn't save the NO ({error}) — it'll come up again next run.[/red]")
             continue
         post_type = "owner" if choice.startswith("By owner") else "dealer"
-        if _post_item(client, item_id, post_type, dry_run):
+        try:
+            ok = _post_item(client, item_id, post_type, dry_run)
+        except Exception as error:  # e.g. the connection dropped — report it, keep going
+            console.print(
+                f"  [red]Stopped on this item: {error.__class__.__name__}: {str(error)[:200]}[/red]\n"
+                "  If it got as far as Craigslist, check your account before retrying."
+            )
+            ok = False
+        if ok:
             posted += 1
             owner += post_type == "owner"
             dealer += post_type == "dealer"

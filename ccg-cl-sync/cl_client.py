@@ -226,7 +226,13 @@ def _upload_images(page, paths: list[str]) -> bool:
     if not paths:
         return True
     file_input = page.locator("input[type=file]").first
+    file_input.wait_for(state="attached", timeout=20000)
+    page.wait_for_timeout(1000)  # let the uploader script finish wiring up the input
     file_input.set_input_files(paths)
+    # Retry once if nothing has started showing after a few seconds.
+    page.wait_for_timeout(5000)
+    if _uploaded_count(page) == 0:
+        file_input.set_input_files(paths)
     deadline = time.time() + 30 + 10 * len(paths)
     last = -1
     while time.time() < deadline:
@@ -439,6 +445,35 @@ def _skip_copy_from_previous(page) -> None:
         _wait_for_step_change(page, "copyfromanother", 20)
 
 
+def _get_to_type_step(page) -> None:
+    """Steps through what a logged-in account sees before "for sale by owner / dealer" (seen
+    live 2026-12-01): ?s=copyfromanother -> skip; ?s=area ("which city / area", Denver
+    preselected) -> make sure Denver is picked, continue. Any other pre-type step (e.g. a
+    subarea) -> continue. Stops at ?s=type."""
+    for _ in range(6):
+        step = _step(page)
+        if step == "type" or page.locator("input[name=id][value=fso]").count():
+            return
+        if step == "copyfromanother":
+            _skip_copy_from_previous(page)
+            continue
+        if step == "area":
+            area = page.locator("select").first
+            if area.count():
+                current = (area.evaluate("s => s.options[s.selectedIndex] ? s.options[s.selectedIndex].text : ''") or "").lower()
+                if "denver" not in current:
+                    option_value = area.evaluate(
+                        "s => { const o = [...s.options].find(o => /denver/i.test(o.text)); return o ? o.value : null; }"
+                    )
+                    if option_value:
+                        area.select_option(option_value)
+        button = page.locator("button[name=go], button:has-text('continue'), input[type=submit][value*='continue' i]").first
+        if not button.count():
+            return
+        button.click()
+        _wait_for_step_change(page, step, 20)
+
+
 def create_posting(context, *, post_type: str, title: str, price: int, body: str, make: str,
                    model: str, condition: str, image_paths: list[str], dry_run: bool = False) -> PostResult:
     """Posts one item in Denver > for sale > musical instruments (by owner or by dealer).
@@ -460,7 +495,7 @@ def create_posting(context, *, post_type: str, title: str, price: int, body: str
 def _create_posting(page, *, post_type: str, title: str, price: int, body: str, make: str,
                     model: str, condition: str, image_paths: list[str], dry_run: bool) -> PostResult:
     page.goto(POST_START_URL, wait_until="domcontentloaded")
-    _skip_copy_from_previous(page)
+    _get_to_type_step(page)
     page.check(f"input[name=id][value={POST_TYPE_CODES[post_type]}]")
     page.click("button[name=go]")
     _wait_for_step_change(page, "type", 20)

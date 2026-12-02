@@ -37,6 +37,17 @@ class CCGClient:
         resp.raise_for_status()
         self._logged_in = True
 
+    def _get(self, path: str, params: dict | None = None, timeout: int = 60) -> requests.Response:
+        """GET with retries: a slow connection shouldn't end a run (seen 2026-12-01 on bad wifi)."""
+        self._ensure_login()
+        for attempt in range(3):
+            try:
+                return self.session.get(f"{self.base_url}{path}", params=params, timeout=timeout)
+            except (requests.ConnectionError, requests.Timeout):
+                if attempt == 2:
+                    raise
+        raise AssertionError("unreachable")
+
     def _post(self, path: str, body: dict | None = None) -> dict:
         """POST with a retry on a dropped keep-alive connection (browser steps can leave the
         pooled connection idle long enough for the server to close it — seen in ccg-fbm-sync)."""
@@ -46,7 +57,7 @@ class CCGClient:
             try:
                 resp = self.session.post(f"{self.base_url}{path}", json=body or {}, timeout=30)
                 break
-            except requests.ConnectionError:
+            except (requests.ConnectionError, requests.Timeout):
                 if attempt == 2:
                     raise
         assert resp is not None
@@ -60,11 +71,7 @@ class CCGClient:
         self._ensure_login()
         page, limit, records = 1, 100, []
         while True:
-            resp = self.session.get(
-                f"{self.base_url}/api/inventory",
-                params={"active": "all", "page": page, "limit": limit},
-                timeout=60,
-            )
+            resp = self._get("/api/inventory", params={"active": "all", "page": page, "limit": limit}, timeout=90)
             resp.raise_for_status()
             data = resp.json()
             batch = data.get("records", [])
@@ -77,8 +84,7 @@ class CCGClient:
 
     def get_item(self, item_id) -> dict:
         """Full edit-form record (GET /api/inventory/:id)."""
-        self._ensure_login()
-        resp = self.session.get(f"{self.base_url}/api/inventory/{item_id}", timeout=30)
+        resp = self._get(f"/api/inventory/{item_id}")
         if resp.status_code >= 400:
             raise RuntimeError(f"get item {item_id} failed: {resp.status_code} {resp.text[:200]}")
         data = resp.json()
@@ -116,8 +122,7 @@ class CCGClient:
         return self._post(f"/api/inventory/{item_id}/cl-include")
 
     def ignored_ids(self) -> set[str]:
-        self._ensure_login()
-        resp = self.session.get(f"{self.base_url}/api/cl-ignore-list", timeout=30)
+        resp = self._get("/api/cl-ignore-list")
         resp.raise_for_status()
         return {r["clListingId"] for r in resp.json().get("records", [])}
 
