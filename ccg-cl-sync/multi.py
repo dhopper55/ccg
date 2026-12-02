@@ -259,7 +259,7 @@ def run(hero_arg: str | None) -> None:
     post_id = result.post_id
     if not post_id:
         console.print(f"  [yellow]{result.message}[/yellow]")
-        post_id = input("  Paste the post id (bottom of the post / the receipt), or Enter to skip linking: ").strip()
+        post_id = cl.ask_post_id("  Paste the post id or any link to the post (manage link is fine), or Enter to skip linking: ")
         if not post_id:
             console.print("  [red]Nothing linked in CCG. Set CL Listing ID on each item by hand if it published.[/red]")
             return

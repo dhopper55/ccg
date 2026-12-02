@@ -70,7 +70,7 @@ def _post_item(client: CCGClient, item_id, post_type: str, dry_run: bool) -> boo
     if not post_id:
         console.print(f"  [yellow]{result.message}[/yellow]")
         console.print("  Find the post on your Craigslist account page; its 'post id' is at the bottom of the post.")
-        post_id = input("  Paste the post id (or Enter to skip): ").strip()
+        post_id = cl.ask_post_id("  Paste the post id or any link to the post (or Enter to skip): ")
         if not post_id:
             console.print("  [red]Not linked in CCG — set CL Listing ID on the item by hand, or the next run will offer it again.[/red]")
             return False

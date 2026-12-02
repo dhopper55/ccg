@@ -784,6 +784,42 @@ def post_url(post_id: str, post_type: str | None = None) -> str:
     return POST_URL.format(code="msg", id=post_id)
 
 
+def resolve_post_id(text: str) -> str | None:
+    """Numeric post id from whatever David pastes: the number itself, a classic link ending in
+    /<id>.html, a manage link (accounts/post.craigslist.org/manage/<code>?...), a public
+    www.craigslist.org/view/.../<code> link, or just the code. The code also opens the public
+    post (www.craigslist.org/view/<code>), whose page shows "post id: N" — seen 2026-12-02."""
+    text = (text or "").strip()
+    if re.fullmatch(r"\d{8,12}", text):
+        return text
+    classic = re.search(r"/(\d{8,12})\.html", text)
+    if classic:
+        return classic.group(1)
+    code = re.search(r"/(?:manage|view(?:/d/[^/]+)?)/([A-Za-z0-9]{12,40})(?:[/?#]|$)", text)
+    token = code.group(1) if code else (text if re.fullmatch(r"[A-Za-z0-9]{12,40}", text) else None)
+    if not token:
+        return None
+    try:
+        resp = requests.get(f"https://www.craigslist.org/view/{token}", headers=BROWSER_HEADERS, timeout=20)
+    except requests.RequestException:
+        return None
+    match = re.search(r"post id:\s*(\d{8,12})", resp.text, re.I) if resp.status_code == 200 else None
+    return match.group(1) if match else None
+
+
+def ask_post_id(prompt: str) -> str:
+    """Asks until it gets something that resolves to a post id (or Enter to skip -> '')."""
+    while True:
+        raw = input(prompt).strip()
+        if not raw:
+            return ""
+        post_id = resolve_post_id(raw)
+        if post_id:
+            print(f"  Post id {post_id}.")
+            return post_id
+        print("  Couldn't get a post id from that. Paste the number at the bottom of the post, or the post's link.")
+
+
 def read_live_post(post_id: str, post_type: str | None = None) -> dict | None:
     """Title and price from the public post page, or None if it isn't up. Tries the post
     type's category code first, then the other one."""
