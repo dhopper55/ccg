@@ -28,7 +28,7 @@ import re
 import tempfile
 from pathlib import Path
 
-from PIL import Image, ImageOps
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 from playwright.sync_api import sync_playwright
 
 import cl_client as cl
@@ -44,6 +44,14 @@ MAX_ITEMS = cl.CL_MAX_PHOTOS - 1  # one photo slot goes to the collage
 MULTI_PRICE = 1234                # Craigslist's price box only takes a number
 TILE = 680
 GUTTER = 8
+# Label on each photo: small black box, white "Brand Model $price", bottom center.
+LABEL_FONTS = [
+    "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+    "/System/Library/Fonts/Helvetica.ttc",
+    "C:/Windows/Fonts/arialbd.ttf",
+]
+LABEL_TEXT_RATIO = 0.035   # text height as a share of the photo's height
+LABEL_MAX_WIDTH = 0.9      # the box never gets wider than this share of the photo
 
 
 def public_url(client: CCGClient, item: dict) -> str | None:
@@ -61,15 +69,60 @@ def money(value) -> str:
     return f"${amount:,.0f}" if amount == int(amount) else f"${amount:,.2f}"
 
 
+def label_text(item: dict) -> str:
+    """"Brand Model $price" from the item's Brand / Model fields (model kept short); falls back
+    to the start of the title when either is missing."""
+    brand = " ".join((item.get("brand") or "").split())
+    model = " ".join((item.get("model") or "").split())
+    if model.lower().startswith(brand.lower() + " "):
+        model = model[len(brand) + 1:]
+    name = f"{brand} {cl._shorten(model, 24)}".strip() if brand and model else cl._shorten(item_title(item), 32)
+    return f"{name} {money(item.get('salePrice'))}"
+
+
+def _font(size: int):
+    for path in LABEL_FONTS:
+        try:
+            return ImageFont.truetype(path, size)
+        except OSError:
+            continue
+    return ImageFont.load_default(size=size)
+
+
+def draw_label(img: Image.Image, text: str) -> Image.Image:
+    """Small black box with white text at the bottom center; shrinks the text to fit."""
+    img = img.convert("RGB")
+    draw = ImageDraw.Draw(img)
+    size = max(14, round(img.height * LABEL_TEXT_RATIO))
+    while True:
+        font = _font(size)
+        left, top, right, bottom = draw.textbbox((0, 0), text, font=font)
+        pad_x, pad_y = round(size * 0.6), round(size * 0.35)
+        box_w, box_h = right - left + 2 * pad_x, bottom - top + 2 * pad_y
+        if box_w <= img.width * LABEL_MAX_WIDTH or size <= 10:
+            break
+        size -= 2
+    x0 = (img.width - box_w) // 2
+    y0 = img.height - box_h
+    draw.rectangle([x0, y0, x0 + box_w, img.height], fill="black")
+    draw.text((x0 + pad_x - left, y0 + pad_y - top), text, font=font, fill="white")
+    return img
+
+
 def build_body(entries: list[dict]) -> str:
     template = TEMPLATE_FILE.read_text(encoding="utf-8")
-    blocks = [f"<b>{item_title(e['item'])} - {money(e['item'].get('salePrice'))}</b>\n{e['url']}" for e in entries]
+    # Numbered to match the "1. ..." labels on the photos.
+    blocks = [
+        f"<b>{n}. {item_title(e['item'])} - {money(e['item'].get('salePrice'))}</b>\n{e['url']}"
+        for n, e in enumerate(entries, 1)
+    ]
     return template.replace("{items}", "\n\n".join(blocks)).strip()
 
 
 def build_collage(photo_paths: list[str]) -> str:
-    """Plain photo grid: 3 across (fewer if fewer photos), square center-cropped tiles, white
-    gutters. Saved as a JPEG for upload and copied to last_multi_hero.jpg."""
+    """Plain photo grid, no labels (David 2026-12-02): 3 across (fewer if fewer photos), square
+    center-cropped tiles, white gutters. Built from the UNlabeled photos. Saved as a JPEG for
+    upload and copied to last_multi_hero.jpg."""
     n = len(photo_paths)
     cols = min(3, n)
     rows = (n + cols - 1) // cols
@@ -175,7 +228,11 @@ def run(hero_arg: str | None) -> None:
             console.print(f"  [red]No photo for CCG-{ccg_number(e['item'])} — stopping so photos and list stay in the same order.[/red]")
             return
         photos.append(got[0])
-    hero_image = build_collage(photos[: len(hero)])
+    hero_image = build_collage(photos[: len(hero)])  # before labeling: the collage stays plain
+    for path, text in zip(photos, [f"{n}. {label_text(e['item'])}" for n, e in enumerate(ordered, 1)]):
+        with Image.open(path) as img:
+            labeled = draw_label(img, text)
+        labeled.save(path, "JPEG", quality=90)
     console.print(f"  Collage saved to {HERO_PREVIEW}")
 
     body = build_body(ordered)

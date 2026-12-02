@@ -30,7 +30,7 @@ def test_body_blocks():
         {"item": {"saleTitle": "Fender PM-3C", "salePrice": 399}, "url": "https://x/b"},
     ]
     body = multi.build_body(entries)
-    assert "<b>Martin GPC-15ME - $1,245</b>\nhttps://x/a\n\n<b>Fender PM-3C - $399</b>\nhttps://x/b" in body
+    assert "<b>1. Martin GPC-15ME - $1,245</b>\nhttps://x/a\n\n<b>2. Fender PM-3C - $399</b>\nhttps://x/b" in body
     assert "{items}" not in body and "trade-ins (depending on the item)" in body
 
 
@@ -45,3 +45,12 @@ def test_collage_grid(tmp_path, monkeypatch):
         assert img.size == (3 * multi.TILE + 4 * multi.GUTTER, 2 * multi.TILE + 3 * multi.GUTTER)
     with Image.open(multi.build_collage(paths[:2])) as img:
         assert img.size == (2 * multi.TILE + 3 * multi.GUTTER, multi.TILE + 2 * multi.GUTTER)
+
+
+def test_label_text_and_box():
+    assert multi.label_text({"brand": "Martin", "model": "GPC-15ME", "salePrice": 1245}) == "Martin GPC-15ME $1,245"
+    assert multi.label_text({"brand": "Fender", "model": "Fender Telecoustic", "salePrice": 349}) == "Fender Telecoustic $349"
+    assert multi.label_text({"saleTitle": "Boss DS-1 Distortion", "salePrice": 40}) == "Boss DS-1 Distortion $40"
+    img = multi.draw_label(Image.new("RGB", (1000, 800), "white"), "Martin GPC-15ME $1,245")
+    assert img.getpixel((500, 799)) == (0, 0, 0)       # box at bottom center
+    assert img.getpixel((5, 799)) == (255, 255, 255)    # not full width
