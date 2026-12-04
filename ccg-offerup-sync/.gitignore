@@ -1,0 +1,12 @@
+.env
+.env.*
+!.env.example
+.ou_profile/
+debug_*.png
+debug_*.html
+debug_*.txt
+venv/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/

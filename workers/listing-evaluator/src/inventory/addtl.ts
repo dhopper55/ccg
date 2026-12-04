@@ -13,6 +13,7 @@ export type InventoryItemAddtlRow = {
   cl_posted_at?: string | null;
   cl_sync_state?: string | null;
   offerup_listing_id?: string | null;
+  offerup_sync_state?: string | null;
 };
 
 export async function dbUpsertInventoryAddtl(
@@ -59,7 +60,7 @@ export async function dbGetInventoryAddtl(inventoryItemId: number, env: Env): Pr
   if (!Number.isFinite(inventoryItemId)) return null;
   const row = await env.DB.prepare(
     `SELECT inventory_item_id, fixed_shipping_amount, meta_store, fb_groups,
-            cl_listing_id, cl_post_type, cl_posted_at, cl_sync_state, offerup_listing_id
+            cl_listing_id, cl_post_type, cl_posted_at, cl_sync_state, offerup_listing_id, offerup_sync_state
      FROM ccg_inventory_items_addtl
      WHERE inventory_item_id = ?`
   ).bind(inventoryItemId).first<InventoryItemAddtlRow>();
@@ -88,7 +89,7 @@ export async function dbGetInventoryAddtlForIds(
     const placeholders = chunk.map(() => '?').join(', ');
     const result = await env.DB.prepare(
       `SELECT inventory_item_id, fixed_shipping_amount, meta_store, fb_groups,
-            cl_listing_id, cl_post_type, cl_posted_at, cl_sync_state, offerup_listing_id
+            cl_listing_id, cl_post_type, cl_posted_at, cl_sync_state, offerup_listing_id, offerup_sync_state
        FROM ccg_inventory_items_addtl
        WHERE inventory_item_id IN (${placeholders})`
     ).bind(...chunk).all<InventoryItemAddtlRow>();

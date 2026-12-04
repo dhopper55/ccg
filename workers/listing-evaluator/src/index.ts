@@ -103,6 +103,15 @@ import {
   handleClIgnoreListGet,
   handleClIgnoreListPost,
 } from './inventory/craigslist.js';
+import {
+  handleInventoryOfferUpLink,
+  handleInventoryOfferUpRemove,
+  handleInventoryOfferUpMarkSold,
+  handleInventoryOfferUpExclude,
+  handleInventoryOfferUpInclude,
+  handleOfferUpIgnoreListGet,
+  handleOfferUpIgnoreListPost,
+} from './inventory/offerup.js';
 import { handleReverbSyncSoldDryRun, handleReverbSyncSoldCommit } from './inventory/reverb-sync.js';
 import {
   handleInventoryImage,
@@ -1549,6 +1558,41 @@ export default {
 
     if (path === '/api/cl-ignore-list' && request.method === 'POST') {
       const response = await handleClIgnoreListPost(request, env);
+      return withCors(response, request, env);
+    }
+
+    if (path.endsWith('/offerup-link') && path.startsWith('/api/inventory/') && request.method === 'POST') {
+      const response = await handleInventoryOfferUpLink(request, path, env);
+      return withCors(response, request, env);
+    }
+
+    if (path.endsWith('/offerup-remove') && path.startsWith('/api/inventory/') && request.method === 'POST') {
+      const response = await handleInventoryOfferUpRemove(request, path, env);
+      return withCors(response, request, env);
+    }
+
+    if (path.endsWith('/offerup-mark-sold') && path.startsWith('/api/inventory/') && request.method === 'POST') {
+      const response = await handleInventoryOfferUpMarkSold(request, path, env);
+      return withCors(response, request, env);
+    }
+
+    if (path.endsWith('/offerup-exclude') && path.startsWith('/api/inventory/') && request.method === 'POST') {
+      const response = await handleInventoryOfferUpExclude(request, path, env);
+      return withCors(response, request, env);
+    }
+
+    if (path.endsWith('/offerup-include') && path.startsWith('/api/inventory/') && request.method === 'POST') {
+      const response = await handleInventoryOfferUpInclude(request, path, env);
+      return withCors(response, request, env);
+    }
+
+    if (path === '/api/offerup-ignore-list' && request.method === 'GET') {
+      const response = await handleOfferUpIgnoreListGet(request, env);
+      return withCors(response, request, env);
+    }
+
+    if (path === '/api/offerup-ignore-list' && request.method === 'POST') {
+      const response = await handleOfferUpIgnoreListPost(request, env);
       return withCors(response, request, env);
     }
 

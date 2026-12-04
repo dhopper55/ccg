@@ -45,3 +45,4 @@
 /inventory* /admin/inventory-manager 302
 /ccg-fbm-sync/* / 404
 /ccg-cl-sync/* / 404
+/ccg-offerup-sync/* / 404
