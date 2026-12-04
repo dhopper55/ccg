@@ -166,8 +166,39 @@ function shorten(text: string, limit: number): string {
   return (space > limit * 0.6 ? cut.slice(0, space) : clean.slice(0, limit)).replace(/[\s\-–—,;:/|&+]+$/, '');
 }
 
+// eBay refuses used-item titles containing "Like New" ("improper words", seen
+// 2026-12-04 on three guitars). The condition is set separately, so condition phrases (Like/Brand/
+// Near New, New in Box, New Condition) come out of the eBay title of anything not in New condition;
+// other uses ("new strings") stay. The CCG title is untouched.
+export function ebayTitleText(title: string, ccgCondition: string): string {
+  let text = title.replace(/\s+/g, ' ').trim();
+  if (ccgCondition.trim().toLowerCase() !== 'new') {
+    text = text
+      .replace(/\b(like|brand|almost|near)[\s-]+new\b/gi, ' ')
+      .replace(/\bnew\s+(in\s+box|condition)\b/gi, ' ')
+      .replace(/\s+([,;:])/g, '$1')
+      .replace(/([-–—,;:])(\s*[-–—,;:])+/g, '$1')
+      .replace(/\s{2,}/g, ' ')
+      .replace(/^[\s\-–—,;:]+|[\s\-–—,;:]+$/g, '')
+      .trim();
+  }
+  return text;
+}
+
 function ebayTitle(record: Record<string, unknown>): string {
-  return shorten(normalizeText(record.saleTitle, normalizeText(record.title, '')), EBAY_MAX_TITLE);
+  const title = normalizeText(record.saleTitle, normalizeText(record.title, ''));
+  return shorten(ebayTitleText(title, normalizeText(record.condition, '')), EBAY_MAX_TITLE);
+}
+
+// The inventory item's own description is capped at 4,000 characters (an ETG-150 at 5,132 was
+// refused 2026-12-04). The offer's listingDescription — what buyers see — keeps the full text.
+const EBAY_ITEM_DESCRIPTION_MAX = 4000;
+
+function ebayItemDescription(record: Record<string, unknown>): string {
+  const html = ebayDescription(record);
+  if (html.length <= EBAY_ITEM_DESCRIPTION_MAX) return html;
+  const plain = html.replace(/<br>/g, '\n');
+  return `${plain.slice(0, EBAY_ITEM_DESCRIPTION_MAX - 3).replace(/&[a-z#0-9]*$/i, '').trimEnd()}...`;
 }
 
 // Sale description + Serial/Year/Finish lines (same as FBM/Craigslist), as simple HTML.
@@ -232,7 +263,7 @@ function inventoryItemBody(record: Record<string, unknown>, conditionId: string,
     condition: CONDITION_ENUM[conditionId] || 'USED_EXCELLENT',
     product: {
       title: ebayTitle(record),
-      description: ebayDescription(record),
+      description: ebayItemDescription(record),
       aspects,
       imageUrls: gxPublicImageUrls(record, env).slice(0, EBAY_MAX_IMAGES),
     },
