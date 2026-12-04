@@ -199,7 +199,7 @@ export async function handleInventoryCreate(request: Request, env: Env): Promise
   const salesChannelReverb = false;
   const salesChannelGearExchange = toBooleanInput(body.salesChannelGearExchange, false);
   const salesChannelOfferUp = toBooleanInput(body.salesChannelOfferUp, false);
-  const salesChannelEbay = toBooleanInput(body.salesChannelEbay, false);
+  const salesChannelEbay = false; // system-managed: set by Add to eBay
   const salesChannelNextdoor = toBooleanInput(body.salesChannelNextdoor, false);
   const salesChannelOther = toBooleanInput(body.salesChannelOther, false);
   const queueInput = normalizeInventoryQueue(body.queue);

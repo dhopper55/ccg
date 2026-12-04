@@ -52,6 +52,7 @@ import { formatOrderNumber } from 'lib/utils';
 import ReverbListingWizard from './ReverbListingWizard';
 import ReverbShippingDialog from './ReverbShippingDialog';
 import GxListingWizard from './GxListingWizard';
+import EbayListingWizard from './EbayListingWizard';
 import { getGxListingUrl, gxStatusLabel } from 'lib/gearExchange';
 import SoldOrderDialog, { type SoldOrderDialogItem } from './SoldOrderDialog';
 
@@ -144,6 +145,7 @@ type InventoryItemRecord = {
   clPostedAt?: string | null;
   salesChannelGearExchange?: boolean;
   gxListing?: GxListingInfo | null;
+  ebayListing?: EbayListingInfo | null;
   salesChannelOfferUp?: boolean;
   salesChannelEbay?: boolean;
   salesChannelNextdoor?: boolean;
@@ -1099,6 +1101,31 @@ function ReverbListingLink({ reverbListingId }: { reverbListingId: string }) {
   );
 }
 
+// The item's eBay listing (system-managed by ebay-add / ebay-remove and Sync eBay sales).
+type EbayListingInfo = {
+  ebayListingId: string | null;
+  ebayStatus: string | null;
+  ebayPrice: number | null;
+  lastError: string | null;
+};
+
+function EbayListingLink({ ebayListingId }: { ebayListingId: string }) {
+  return (
+    <Tooltip title="Open eBay listing">
+      <IconButton
+        size="small"
+        component="a"
+        href={`https://www.ebay.com/itm/${encodeURIComponent(ebayListingId)}`}
+        target="_blank"
+        rel="noopener noreferrer"
+        aria-label="Open eBay listing"
+      >
+        <Box component="img" src="/images/ebay-icon.svg" alt="" sx={{ width: 20, height: 20 }} />
+      </IconButton>
+    </Tooltip>
+  );
+}
+
 // The item's Gear Exchange link (system-managed by gx-add / gx-remove and GX webhooks).
 type GxListingInfo = {
   gxListingId: number;
@@ -1560,6 +1587,9 @@ const InventoryItem = () => {
   const [reverbShippingOpen, setReverbShippingOpen] = useState(false);
   const [gxListing, setGxListing] = useState<GxListingInfo | null>(null);
   const [gxWizardOpen, setGxWizardOpen] = useState(false);
+  const [ebayListing, setEbayListing] = useState<EbayListingInfo | null>(null);
+  const [ebayWizardOpen, setEbayWizardOpen] = useState(false);
+  const [isEbayActionPending, setIsEbayActionPending] = useState(false);
   const [isGxActionPending, setIsGxActionPending] = useState(false);
   const [isCheckingReverbShipping, setIsCheckingReverbShipping] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
@@ -1766,6 +1796,7 @@ const InventoryItem = () => {
           setEditId(record.id);
           setSourceListingId(record.sourceListingId || null);
           setGxListing(record.gxListing ?? null);
+          setEbayListing(record.ebayListing ?? null);
           wasForSaleOnLoadRef.current = Boolean(record.forSale);
           setSaleUrlReadOnly(Boolean(record.saleUrl?.trim()));
           setForm({
@@ -3062,6 +3093,40 @@ const InventoryItem = () => {
     } finally {
       setIsGxActionPending(false);
     }
+  };
+
+  const handleEbayToggle = async () => {
+    if (mode !== 'edit' || !editId || isEbayActionPending) return;
+    if (hasUnsavedChanges()) {
+      enqueueSnackbar('There are unsaved changes. Please save first before updating eBay.', { variant: 'warning' });
+      return;
+    }
+    if (!ebayListing) {
+      setEbayWizardOpen(true);
+      return;
+    }
+    if (!window.confirm('End this eBay listing? It comes down on eBay right away.')) return;
+    setIsEbayActionPending(true);
+    try {
+      const response = await fetch(`/api/inventory/${encodeURIComponent(editId)}/ebay-remove`, {
+        method: 'POST',
+        credentials: 'same-origin',
+      });
+      const data = (await response.json().catch(() => ({}))) as { message?: string };
+      if (!response.ok) throw new Error(data.message || 'Unable to end the eBay listing.');
+      enqueueSnackbar('Ended on eBay.', { variant: 'success' });
+      setReloadToken((current) => current + 1);
+    } catch (error) {
+      enqueueSnackbar(error instanceof Error ? error.message : 'Unable to end the eBay listing.', { variant: 'error' });
+    } finally {
+      setIsEbayActionPending(false);
+    }
+  };
+
+  const handleEbayListed = (text: string) => {
+    setEbayWizardOpen(false);
+    enqueueSnackbar(text, { variant: 'success', autoHideDuration: 8000 });
+    setReloadToken((current) => current + 1);
   };
 
   const handleGxListed = (text: string) => {
@@ -4541,23 +4606,52 @@ const InventoryItem = () => {
                         </Button>
                       ) : null}
                       </Stack>
-                      {/* eBay — Add to eBay waits on Phase B (listing via eBay's API); the chip stays
-                          manual until then. */}
+                      {/* eBay: chip (system-managed), listing link, Add to / Delete From eBay */}
                       <Stack direction="row" sx={{ gap: 1, flexWrap: 'wrap', alignItems: 'center', mt: 1.5 }}>
-                        <FlagChip label="eBay" checked={form.salesChannelEbay} onChange={(next) => setField('salesChannelEbay', next)} />
-                        <Tooltip title="eBay listing from CCG isn't built yet — coming once eBay approves the developer account.">
+                        <FlagChip
+                          label="eBay"
+                          checked={Boolean(ebayListing)}
+                          tooltip="Set automatically by the Add to eBay / Delete From eBay button on this row."
+                        />
+                        {ebayListing?.ebayListingId ? (
+                          <>
+                            <Chip
+                              size="small"
+                              variant="outlined"
+                              color={ebayListing.ebayStatus === 'published' ? 'success' : 'default'}
+                              label={`${ebayListing.ebayStatus || 'listed'}${ebayListing.ebayPrice ? ` · $${Math.round(ebayListing.ebayPrice).toLocaleString('en-US')}` : ''}`}
+                            />
+                            <EbayListingLink ebayListingId={ebayListing.ebayListingId} />
+                          </>
+                        ) : null}
+                        <Tooltip title={mode !== 'edit' ? 'Save the item first before listing it on eBay.' : (ebayListing?.lastError ? `Last eBay error: ${ebayListing.lastError}` : '')}>
                           <span>
                             <Button
                               size="small"
                               variant="contained"
-                              disabled
-                              startIcon={<Box component="img" src="/images/ebay-icon.svg" alt="" sx={{ width: 16, height: 16 }} />}
+                              disabled={mode !== 'edit' || isEbayActionPending}
+                              onClick={() => void handleEbayToggle()}
+                              startIcon={
+                                isEbayActionPending ? (
+                                  <CircularProgress color="inherit" size={16} />
+                                ) : (
+                                  <Box component="img" src="/images/ebay-icon.svg" alt="" sx={{ width: 16, height: 16 }} />
+                                )
+                              }
+                              sx={mode === 'edit' ? {
+                                bgcolor: ebayListing ? 'error.main' : '#0064D2',
+                                color: '#fff',
+                                '&:hover': { bgcolor: ebayListing ? 'error.dark' : '#0053B0' },
+                              } : undefined}
                             >
-                              Add to eBay
+                              {isEbayActionPending ? 'Working...' : (ebayListing ? 'Delete From eBay' : 'Add to eBay')}
                             </Button>
                           </span>
                         </Tooltip>
                       </Stack>
+                      {ebayListing?.lastError ? (
+                        <Alert severity="warning" sx={{ mt: 1 }}>eBay: {ebayListing.lastError}</Alert>
+                      ) : null}
                       {/* Facebook Marketplace */}
                       <Stack direction="row" sx={{ gap: 1, flexWrap: 'wrap', alignItems: 'center', mt: 1.5 }}>
                         <TextField
@@ -5831,6 +5925,14 @@ const InventoryItem = () => {
       ) : null}
       {editId ? (
         <ReverbShippingDialog open={reverbShippingOpen} itemId={editId} onClose={() => setReverbShippingOpen(false)} />
+      ) : null}
+      {editId ? (
+        <EbayListingWizard
+          open={ebayWizardOpen}
+          itemId={editId}
+          onClose={() => setEbayWizardOpen(false)}
+          onListed={handleEbayListed}
+        />
       ) : null}
       {editId ? (
         <GxListingWizard

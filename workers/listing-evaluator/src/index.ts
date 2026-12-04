@@ -93,6 +93,7 @@ import { EBAY_ACCOUNT_DELETION_PATH, EBAY_OAUTH_CALLBACK_PATH } from './ebay/con
 import { handleEbayAccountDeletion } from './ebay/account-deletion.js';
 import { handleEbayConnect, handleEbayOAuthCallback, handleEbayDisconnect } from './ebay/auth.js';
 import { handleEbayStatus, handleEbaySettingsSave, handleEbayCreateLocation } from './ebay/settings.js';
+import { handleEbayPrepare, handleEbayAdd, handleEbayRemove, handleEbaySyncSold } from './ebay/listing.js';
 import {
   handleInventoryClLink,
   handleInventoryClRemove,
@@ -1609,6 +1610,18 @@ export default {
     }
     if (path === '/api/admin-v2/ebay/location' && request.method === 'POST') {
       return withCors(await handleEbayCreateLocation(request, env), request, env);
+    }
+    if (path === '/api/admin-v2/ebay/sync-sold' && request.method === 'POST') {
+      return withCors(await handleEbaySyncSold(env), request, env);
+    }
+    if (path.startsWith('/api/inventory/') && path.endsWith('/ebay-prepare') && request.method === 'GET') {
+      return withCors(await handleEbayPrepare(request, path, env), request, env);
+    }
+    if (path.startsWith('/api/inventory/') && path.endsWith('/ebay-add') && request.method === 'POST') {
+      return withCors(await handleEbayAdd(request, path, env), request, env);
+    }
+    if (path.startsWith('/api/inventory/') && path.endsWith('/ebay-remove') && request.method === 'POST') {
+      return withCors(await handleEbayRemove(request, path, env), request, env);
     }
 
     if (path === '/api/admin-v2/gx/webhook-config' && request.method === 'POST') {

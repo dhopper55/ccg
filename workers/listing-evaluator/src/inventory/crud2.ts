@@ -10,6 +10,7 @@ import { dbUpsertInventoryAddtl, dbSetInventoryFbGroups } from './addtl.js';
 import { clFieldsFromBody, dbSetInventoryClListing } from './craigslist.js';
 import { dbGetGxLinkForItem } from '../gx/db.js';
 import { syncGxListingOnSave } from '../gx/handlers.js';
+import { syncEbayListingOnSave, dbGetEbayLink, endEbayListingForItem } from '../ebay/listing.js';
 import { queueFbmUpdateAfterSave } from '../agent/fbm.js';
 import { endGxListingForItem } from '../gx/sales.js';
 import { resolveReverbCategoryForItem, dbSetCcgCategoryReverbDefault } from './reverb-categories.js';
@@ -179,7 +180,8 @@ export async function handleInventoryUpdate(request: Request, path: string, env:
   const clFields = clParsed?.fields;
   const salesChannelGearExchange = toBooleanInput(body.salesChannelGearExchange, false);
   const salesChannelOfferUp = toBooleanInput(body.salesChannelOfferUp, false);
-  const salesChannelEbay = toBooleanInput(body.salesChannelEbay, false);
+  // System-managed (like Reverb/GX): on eBay exactly when an eBay listing is linked.
+  const salesChannelEbay = Boolean(await dbGetEbayLink(Number.parseInt(recordId, 10), env));
   const salesChannelNextdoor = toBooleanInput(body.salesChannelNextdoor, false);
   const salesChannelOther = toBooleanInput(body.salesChannelOther, false);
   const soldAmount = parseCurrencyAmount(body.soldAmount);
@@ -357,6 +359,28 @@ export async function handleInventoryUpdate(request: Request, path: string, env:
     return jsonResponse({ message: `Unable to sync changes to Gear Exchange: ${gxSync.message}` }, gxSync.status);
   }
 
+  // Same for eBay (fail-closed, before the local save).
+  const ebaySync = await syncEbayListingOnSave(recordId, current as Record<string, unknown>, {
+    saleTitle,
+    saleDescription,
+    salePrice,
+    quantity,
+    brand,
+    model,
+    yearRange,
+    finish,
+    serialNumber,
+    allowShipping,
+    fixedShippingAmount,
+    images: imageUrls.map((url, index) => ({
+      url,
+      isPrivate: index === 0 ? false : Boolean(imageEntriesInput.find((entry) => entry.url === url)?.isPrivate),
+    })),
+  }, env);
+  if (!ebaySync.ok) {
+    return jsonResponse({ message: `Unable to sync changes to eBay: ${ebaySync.message}` }, ebaySync.status);
+  }
+
   const primaryImageUrl = imageUrls[0];
   const privacyByUrl = new Map(imageEntriesInput.map((entry) => [entry.url, entry.isPrivate]));
   const imageEntries = imageUrls.map((url, index) => ({
@@ -400,6 +424,11 @@ export async function handleInventoryUpdate(request: Request, path: string, env:
       return jsonResponse({ message: `Unable to remove the Gear Exchange listing before marking sold: ${gxEnded.message}` }, 502);
     }
     if (gxEnded.status === 'ended') salesChannelFields.sales_channel_gear_exchange = 0;
+    const ebayEnded = await endEbayListingForItem(Number.parseInt(recordId, 10), env);
+    if (!ebayEnded.ok) {
+      return jsonResponse({ message: `Unable to end the eBay listing before marking sold: ${ebayEnded.message}` }, 502);
+    }
+    salesChannelFields.sales_channel_ebay = 0;
   }
 
   const recordIdNum = Number.parseInt(recordId, 10);
@@ -605,6 +634,7 @@ export async function handleInventoryUpdate(request: Request, path: string, env:
       // the remaining stock.
       fb_listing_id: null,
       sales_channel_reverb: 0,
+      sales_channel_ebay: 0,
       for_sale_date: null,
       is_sold: 1,
       sold_date: soldDate,
@@ -670,6 +700,7 @@ export async function handleInventoryUpdate(request: Request, path: string, env:
       // Same as the insert above: the sold copy carries no FBM / Reverb listing.
       fb_listing_id: null,
       sales_channel_reverb: 0,
+      sales_channel_ebay: 0,
       for_sale_date: null,
       source_listing_id: null,
       video_url: videoUrl || null,

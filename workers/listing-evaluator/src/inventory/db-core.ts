@@ -7,6 +7,7 @@ import { parseStoredInventoryImageUrls } from './db-images.js';
 import { dbListInventoryImagesForItemIds, dbListInventoryTagsForItemIds } from './db-write.js';
 import { toAdminImageUrl } from '../utils/image.js';
 import { dbGetInventoryAddtl, dbGetInventoryAddtlForIds } from './addtl.js';
+import { dbGetEbayLink, describeEbayLink, dbGetEbayListedIds } from '../ebay/listing.js';
 import type { InventoryItemAddtlRow } from './addtl.js';
 import { dbGetGxLinkForItem, dbGetGxLinksForIds, type GxListingLink } from '../gx/db.js';
 
@@ -26,7 +27,7 @@ export function normalizeInventoryQueue(input: unknown): string {
 }
 
 export type InventoryTriState = 'all' | 'yes' | 'no';
-export type InventorySalesChannelFilter = '' | 'ccg_only' | 'ccg_fbm' | 'ccg_reverb' | 'ccg_fbm_reverb' | 'on_gx' | 'on_cl' | 'not_ccg' | 'not_for_sale';
+export type InventorySalesChannelFilter = '' | 'ccg_only' | 'ccg_fbm' | 'ccg_reverb' | 'ccg_fbm_reverb' | 'on_gx' | 'on_cl' | 'on_ebay' | 'not_ccg' | 'not_for_sale';
 const INVENTORY_SALES_CHANNEL_FILTERS = new Set<InventorySalesChannelFilter>([
   'ccg_only',
   'ccg_fbm',
@@ -34,6 +35,7 @@ const INVENTORY_SALES_CHANNEL_FILTERS = new Set<InventorySalesChannelFilter>([
   'ccg_fbm_reverb',
   'on_gx',
   'on_cl',
+  'on_ebay',
   'not_ccg',
   'not_for_sale',
 ]);
@@ -207,6 +209,10 @@ export function inventoryFilterClause(filters: Pick<InventoryListFilters, 'categ
     case 'on_cl':
       clauses.push(`COALESCE(i.is_active, 0) = 1 AND ${onClSql}`);
       break;
+    case 'on_ebay':
+      // System-managed: mirrors whether an eBay listing is linked (ccg_inventory_ebay_listings).
+      clauses.push('COALESCE(i.is_active, 0) = 1 AND COALESCE(i.sales_channel_ebay, 0) = 1');
+      break;
     case 'ccg_fbm':
       clauses.push(`COALESCE(i.is_active, 0) = 1 AND COALESCE(i.for_sale, 0) = 1 AND ${onCcgSql} AND ${onFbmSql} AND NOT (${onReverbSql})`);
       break;
@@ -245,6 +251,7 @@ export function mapInventoryRow(
   row: InventoryItemRow & { source_listing_price_asking?: number | null },
   addtlMap?: Map<number, InventoryItemAddtlRow>,
   gxMap?: Map<number, GxListingLink>,
+  ebayListed?: Set<number>,
 ): Record<string, unknown> {
   return {
     id: String(row.id),
@@ -305,6 +312,7 @@ export function mapInventoryRow(
     fbSyncState: row.fb_sync_state || null,
     gxListingId: gxMap?.get(row.id)?.gx_listing_id ?? null,
     gxStatus: gxMap?.get(row.id)?.gx_status ?? null,
+    salesChannelEbay: Boolean(ebayListed?.has(row.id)),
     salesChannelCl: Boolean(row.sales_channel_cl),
     forSaleDate: row.for_sale_date || null,
     isSold: Boolean(row.is_sold),
@@ -405,10 +413,12 @@ export async function dbListInventoryItems(
 
   const rows = result.results ?? [];
   const addtlMap = await dbGetInventoryAddtlForIds(rows.map((row) => row.id), env);
-  const gxMap = await dbGetGxLinksForIds(rows.map((row) => row.id), env);
+  const rowIds = rows.map((row) => row.id);
+  const gxMap = await dbGetGxLinksForIds(rowIds, env);
+  const ebayListed = await dbGetEbayListedIds(rowIds, env);
 
   return {
-    records: rows.map((row) => mapInventoryRow(row, addtlMap, gxMap)),
+    records: rows.map((row) => mapInventoryRow(row, addtlMap, gxMap, ebayListed)),
     total,
     page: safePage,
     limit: filters.limit,
@@ -547,8 +557,10 @@ export async function dbGetInventoryItem(recordId: string, env: Env): Promise<Re
   const tags = storedTags.get(row.id) ?? [];
   const addtl = await dbGetInventoryAddtl(row.id, env);
   const gxLink = await dbGetGxLinkForItem(row.id, env);
+  const ebayLink = await dbGetEbayLink(row.id, env);
   return {
     id: String(row.id),
+    ebayListing: describeEbayLink(ebayLink),
     gxListing: gxLink
       ? {
         gxListingId: gxLink.gx_listing_id,

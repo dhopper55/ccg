@@ -56,6 +56,7 @@ type InventoryRecord = {
   gxListingId?: number | null;
   gxStatus?: string | null;
   clListingId?: string | null;
+  salesChannelEbay?: boolean;
   unitPurchasePrice?: number | null;
   privatePartyValue?: number | null;
   saleTitle?: string;
@@ -85,7 +86,7 @@ type InventoryFilters = {
   marked: 'all' | 'yes' | 'no';
   personal: 'all' | 'yes' | 'no';
   shipping: '' | 'yes' | 'no';
-  salesChannel: '' | 'ccg_only' | 'ccg_fbm' | 'ccg_reverb' | 'ccg_fbm_reverb' | 'on_gx' | 'on_cl' | 'not_ccg' | 'not_for_sale';
+  salesChannel: '' | 'ccg_only' | 'ccg_fbm' | 'ccg_reverb' | 'ccg_fbm_reverb' | 'on_gx' | 'on_cl' | 'on_ebay' | 'not_ccg' | 'not_for_sale';
   tagReprint: boolean;
   // Empty = every location.
   storageLocationIds: string[];
@@ -260,7 +261,7 @@ const InventoryManager = () => {
       : searchParams.get('shipping') === 'no'
         ? 'no'
         : '',
-    salesChannel: (['ccg_only', 'ccg_fbm', 'ccg_reverb', 'ccg_fbm_reverb', 'on_gx', 'on_cl', 'not_ccg', 'not_for_sale'] as readonly string[]).includes(
+    salesChannel: (['ccg_only', 'ccg_fbm', 'ccg_reverb', 'ccg_fbm_reverb', 'on_gx', 'on_cl', 'on_ebay', 'not_ccg', 'not_for_sale'] as readonly string[]).includes(
       searchParams.get('salesChannel') || '',
     )
       ? (searchParams.get('salesChannel') as InventoryFilters['salesChannel'])
@@ -303,6 +304,7 @@ const InventoryManager = () => {
   const [reloadToken, setReloadToken] = useState(0);
   const [isSyncingReverbSales, setIsSyncingReverbSales] = useState(false);
   const [isSyncingGxSales, setIsSyncingGxSales] = useState(false);
+  const [isSyncingEbaySales, setIsSyncingEbaySales] = useState(false);
   const [isExportingLabelCsv, setIsExportingLabelCsv] = useState(false);
 
   const buildInventoryQueryParams = (pageNumber: number, limit: number) => {
@@ -581,6 +583,37 @@ const InventoryManager = () => {
   };
 
   // Safety net for missed GX webhooks: dry run first, then record what it found once confirmed.
+  const handleEbaySaleSync = async () => {
+    if (!window.confirm('Check eBay for sold items and mark them sold in CCG? Ends their Gear Exchange listings too.')) return;
+    setIsSyncingEbaySales(true);
+    try {
+      const response = await fetch('/api/admin-v2/ebay/sync-sold', { method: 'POST', credentials: 'same-origin' });
+      const data = await response.json().catch(() => ({})) as {
+        message?: string;
+        processed?: Array<{ ccgNumber: string; soldAmount: number; warnings?: string[] }>;
+        skipped?: Array<{ ccgNumber: string; reason: string }>;
+      };
+      if (!response.ok) throw new Error(data.message || 'Unable to sync eBay sales.');
+      const processed = data.processed || [];
+      if (processed.length) setReloadToken((current) => current + 1);
+      const warnings = processed.flatMap((p) => (p.warnings || []).map((w) => `${p.ccgNumber}: ${w}`));
+      enqueueSnackbar(
+        [
+          processed.length
+            ? `Marked sold from eBay: ${processed.map((p) => `${p.ccgNumber} ($${p.soldAmount.toFixed(2)})`).join(', ')}.`
+            : 'No new eBay sales found.',
+          ...warnings,
+          ...(data.skipped || []).map((s) => `${s.ccgNumber}: ${s.reason}`),
+        ].join(' '),
+        { variant: warnings.length || data.skipped?.length ? 'warning' : processed.length ? 'success' : 'info', autoHideDuration: 12000 },
+      );
+    } catch (error) {
+      enqueueSnackbar(error instanceof Error ? error.message : 'Unable to sync eBay sales.', { variant: 'error' });
+    } finally {
+      setIsSyncingEbaySales(false);
+    }
+  };
+
   const handleGxSaleSync = async () => {
     setIsSyncingGxSales(true);
     try {
@@ -1017,6 +1050,16 @@ const InventoryManager = () => {
                           />
                         </Tooltip>
                       ) : null}
+                      {record.salesChannelEbay ? (
+                        <Tooltip title="Listed on eBay">
+                          <Box
+                            component="img"
+                            src="/images/ebay-icon.svg"
+                            alt="eBay"
+                            sx={{ width: 14, height: 14, display: 'inline-flex', verticalAlign: 'text-bottom', ml: 0.75, flexShrink: 0 }}
+                          />
+                        </Tooltip>
+                      ) : null}
                       {record.clListingId ? (
                         <Tooltip title="Listed on Craigslist">
                           <Box
@@ -1154,6 +1197,16 @@ const InventoryManager = () => {
                           src="/images/fb.png"
                           alt="Facebook Marketplace"
                           sx={{ width: 14, height: 14, display: 'inline-flex', flexShrink: 0, borderRadius: '2px' }}
+                        />
+                      </Tooltip>
+                    ) : null}
+                    {record.salesChannelEbay ? (
+                      <Tooltip title="Listed on eBay">
+                        <Box
+                          component="img"
+                          src="/images/ebay-icon.svg"
+                          alt="eBay"
+                          sx={{ width: 14, height: 14, display: 'inline-flex', verticalAlign: 'text-bottom', ml: 0.75, flexShrink: 0 }}
                         />
                       </Tooltip>
                     ) : null}
@@ -1528,6 +1581,7 @@ const InventoryManager = () => {
                           <MenuItem value="ccg_fbm_reverb">CCG, FBM, & Reverb</MenuItem>
                           <MenuItem value="on_gx">On Gear Exchange</MenuItem>
                           <MenuItem value="on_cl">On Craigslist</MenuItem>
+                          <MenuItem value="on_ebay">On eBay</MenuItem>
                           <MenuItem value="not_ccg">Not On CCG</MenuItem>
                           <MenuItem value="not_for_sale">Not For Sale</MenuItem>
                         </Select>
@@ -1644,6 +1698,20 @@ const InventoryManager = () => {
                       }}
                     >
                       {isSyncingGxSales ? 'Syncing...' : 'GX Sync'}
+                    </Button>
+                    <Button
+                      variant="contained"
+                      size="small"
+                      loading={isSyncingEbaySales}
+                      onClick={() => void handleEbaySaleSync()}
+                      startIcon={
+                        isSyncingEbaySales ? null : (
+                          <Box component="img" src="/images/ebay-icon.svg" alt="" sx={{ width: 16, height: 16 }} />
+                        )
+                      }
+                      sx={{ bgcolor: '#0064D2', color: '#fff', '&:hover': { bgcolor: '#0053B0' } }}
+                    >
+                      {isSyncingEbaySales ? 'Syncing...' : 'eBay Sync'}
                     </Button>
                     <Button
                       variant="outlined"
