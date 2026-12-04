@@ -92,7 +92,7 @@ import { handleFbIgnoreListGet, handleFbIgnoreListPost } from './inventory/fb-ig
 import { EBAY_ACCOUNT_DELETION_PATH, EBAY_OAUTH_CALLBACK_PATH } from './ebay/config.js';
 import { handleEbayAccountDeletion } from './ebay/account-deletion.js';
 import { handleEbayConnect, handleEbayOAuthCallback, handleEbayDisconnect } from './ebay/auth.js';
-import { handleEbayStatus, handleEbaySettingsSave, handleEbayCreateLocation } from './ebay/settings.js';
+import { handleEbayStatus, handleEbaySettingsSave, handleEbayCreateLocation, handleEbayTaxonomy } from './ebay/settings.js';
 import { handleEbayPrepare, handleEbayAdd, handleEbayRemove, handleEbaySyncSold } from './ebay/listing.js';
 import {
   handleInventoryClLink,
@@ -1610,6 +1610,9 @@ export default {
     }
     if (path === '/api/admin-v2/ebay/location' && request.method === 'POST') {
       return withCors(await handleEbayCreateLocation(request, env), request, env);
+    }
+    if (path === '/api/admin-v2/ebay/taxonomy' && request.method === 'GET') {
+      return withCors(await handleEbayTaxonomy(request, env), request, env);
     }
     if (path === '/api/admin-v2/ebay/sync-sold' && request.method === 'POST') {
       return withCors(await handleEbaySyncSold(env), request, env);

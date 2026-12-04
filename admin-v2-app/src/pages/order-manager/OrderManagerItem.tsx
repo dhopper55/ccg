@@ -433,6 +433,10 @@ const OrderManagerItem = () => {
       const payload = (await response.json()) as RefundResponse;
       if (!response.ok) throw new Error(payload.message || 'Refund failed.');
       const refreshedOrder = await loadOrder({ silent: true });
+      if (order.checkoutType === 'manual') {
+        setResult({ severity: 'success', message: payload.message || 'Order marked refunded.' });
+        return;
+      }
       const recordForReceipt = refreshedOrder || { ...order, status: 'refunded' };
       const shouldKickCashDrawer = orderHasCashComponent(recordForReceipt);
       const localResults = await Promise.allSettled([
@@ -608,8 +612,8 @@ const OrderManagerItem = () => {
   const adjustedCostBasisAmount = parseAccountingAmount(order.costBasisAdjusted || '0.00') || 0;
   const isRefundedOrder = order.status === 'refunded';
   const isFinancingOrder = /affirm|klarna/i.test(order.paymentMethodLabel || '');
-  // Manual orders (items marked sold in admin) are view-only here for now; they are
-  // unwound by marking the item unsold in inventory, not by Refund/Rollback.
+  // Manual orders (Reverb/GX sync, or marked sold in admin) were paid off-platform, so they get
+  // Mark Refunded (records the refund and puts the item back for sale) instead of Refund/Rollback.
   const isManualOrder = order.checkoutType === 'manual';
   const payments = order.payments || [];
 
@@ -716,6 +720,17 @@ const OrderManagerItem = () => {
                 </Stack>
               </Box>
               <Stack direction="column" sx={{ alignItems: { sm: 'flex-end' }, gap: 3 }}>
+                {isManualOrder && canRefund ? (
+                  <Button
+                    variant="soft"
+                    color="error"
+                    disabled={isRefunding}
+                    onClick={() => setConfirmOpen(true)}
+                    startIcon={<IconifyIcon icon="material-symbols:currency-exchange-rounded" />}
+                  >
+                    Mark Refunded
+                  </Button>
+                ) : null}
                 {!isManualOrder ? (
                 <Stack sx={{ gap: 1 }}>
                   <Button
@@ -1038,10 +1053,23 @@ const OrderManagerItem = () => {
       </Grid>
     </Grid>
     <Dialog open={confirmOpen} onClose={() => !isRefunding && setConfirmOpen(false)}>
-      <DialogTitle>Cancel/refund order</DialogTitle>
+      <DialogTitle>{isManualOrder ? 'Mark order refunded' : 'Cancel/refund order'}</DialogTitle>
       <DialogContent>
         <Stack direction="column" sx={{ gap: 1 }}>
-          <Typography>Are you sure you want to cancel/refund this order?</Typography>
+          {isManualOrder ? (
+            <>
+              <Typography>
+                Mark this {orderChannelLabel(order.channel || '')} order refunded and put its item back up for sale?
+              </Typography>
+              <Alert severity="info">
+                No money moves here: issue the refund on {orderChannelLabel(order.channel || '')} itself. The item
+                returns to the CCG site only; its marketplace listing ended when it sold, so re-add it to Reverb,
+                Gear Exchange or eBay from the item page.
+              </Alert>
+            </>
+          ) : (
+            <Typography>Are you sure you want to cancel/refund this order?</Typography>
+          )}
           {isFinancingOrder && (
             <Alert severity="warning">
               Financing processing fees will be retained. The customer refund will be the Stripe payment amount minus the Affirm/Klarna fee.
@@ -1054,7 +1082,7 @@ const OrderManagerItem = () => {
           Cancel
         </Button>
         <Button variant="contained" color="error" onClick={() => void handleConfirmRefund()} disabled={isRefunding}>
-          Yes, refund
+          {isManualOrder ? 'Yes, mark refunded' : 'Yes, refund'}
         </Button>
       </DialogActions>
     </Dialog>

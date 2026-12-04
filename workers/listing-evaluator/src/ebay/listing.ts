@@ -17,6 +17,7 @@ import { escapeHtml, normalizeText } from '../utils/text.js';
 import { dbGetInventoryItem } from '../inventory/db-core.js';
 import { dbSetInventorySoldAvailability } from '../inventory/db-write.js';
 import { gxPublicImageUrls } from '../gx/listing.js';
+import { fetchImageSize } from './image-size.js';
 import { endGxListingForItem } from '../gx/sales.js';
 import { channelCategoryFor } from '../inventory/channel-category.js';
 import { EBAY_MARKETPLACE_ID, ebayPriceFor } from './config.js';
@@ -257,7 +258,27 @@ async function loadSetup(env: Env): Promise<{ setup: EbaySetup } | { missing: st
   };
 }
 
-function inventoryItemBody(record: Record<string, unknown>, conditionId: string, aspects: Record<string, string[]>, env: Env) {
+// Public photos eBay will accept: at least 500 px on the longest side (photos whose size can't be
+// read are kept). Checked in parallel from the first bytes of each file.
+const EBAY_MIN_PHOTO_PX = 500;
+
+export async function ebayImageUrls(record: Record<string, unknown>, env: Env): Promise<{ urls: string[]; dropped: number }> {
+  const all = gxPublicImageUrls(record, env);
+  const sizes = await Promise.all(all.map((url) => fetchImageSize(url, env)));
+  const urls = all.filter((_, i) => {
+    const size = sizes[i];
+    return !size || Math.max(size.width, size.height) >= EBAY_MIN_PHOTO_PX;
+  });
+  return { urls: urls.slice(0, EBAY_MAX_IMAGES), dropped: all.length - urls.length };
+}
+
+function inventoryItemBody(
+  record: Record<string, unknown>,
+  conditionId: string,
+  aspects: Record<string, string[]>,
+  env: Env,
+  imageUrls?: string[],
+) {
   return {
     availability: { shipToLocationAvailability: { quantity: Math.max(1, Number(record.quantity ?? 1)) } },
     condition: CONDITION_ENUM[conditionId] || 'USED_EXCELLENT',
@@ -265,7 +286,7 @@ function inventoryItemBody(record: Record<string, unknown>, conditionId: string,
       title: ebayTitle(record),
       description: ebayItemDescription(record),
       aspects,
-      imageUrls: gxPublicImageUrls(record, env).slice(0, EBAY_MAX_IMAGES),
+      imageUrls: imageUrls ?? gxPublicImageUrls(record, env).slice(0, EBAY_MAX_IMAGES),
     },
   };
 }
@@ -446,9 +467,13 @@ export async function handleEbayAdd(request: Request, path: string, env: Env): P
     if (values.length) aspects[name] = values.map((v) => v.slice(0, 65));
   }
 
+  const photos = await ebayImageUrls(record, env);
+  if (!photos.urls.length) {
+    return jsonResponse({ message: 'No photo is at least 500 pixels on its longest side, which eBay requires. Add a larger photo.' }, 400);
+  }
   const sku = skuFor(record);
   const item = await ebayFetch(env, `/sell/inventory/v1/inventory_item/${encodeURIComponent(sku)}`, {
-    method: 'PUT', body: inventoryItemBody(record, conditionId, aspects, env), contentLanguage: true,
+    method: 'PUT', body: inventoryItemBody(record, conditionId, aspects, env, photos.urls), contentLanguage: true,
   });
   if (!item.ok) return jsonResponse({ message: `eBay rejected the item: ${item.message}` }, 502);
 
@@ -537,9 +562,14 @@ export async function syncEbayListingOnSave(
   const aspects = { ...(stored.aspects || {}), ...itemAspects(merged) };
   const conditionId = stored.conditionId || '3000';
   const before = JSON.stringify([inventoryItemBody(current, conditionId, aspects, env), offerBody(current, link.sku, link.ebay_category_id || '', setupResult.setup)]);
-  const afterItem = inventoryItemBody(merged, conditionId, aspects, env);
+  const afterRaw = inventoryItemBody(merged, conditionId, aspects, env);
   const afterOffer = offerBody(merged, link.sku, link.ebay_category_id || '', setupResult.setup);
-  if (before === JSON.stringify([afterItem, afterOffer])) return { ok: true, synced: false };
+  if (before === JSON.stringify([afterRaw, afterOffer])) return { ok: true, synced: false };
+  const photos = await ebayImageUrls(merged, env);
+  if (!photos.urls.length) {
+    return { ok: false, status: 400, message: 'No photo is at least 500 pixels on its longest side, which eBay requires.' };
+  }
+  const afterItem = inventoryItemBody(merged, conditionId, aspects, env, photos.urls);
 
   const item = await ebayFetch(env, `/sell/inventory/v1/inventory_item/${encodeURIComponent(link.sku)}`, { method: 'PUT', body: afterItem, contentLanguage: true });
   if (!item.ok) {
@@ -613,6 +643,7 @@ export function describeEbayLink(link: EbayLinkRow | null): Record<string, unkno
   if (!link) return null;
   return {
     ebayListingId: link.ebay_listing_id,
+    ebayCategoryId: link.ebay_category_id,
     ebayStatus: link.ebay_status,
     ebayPrice: link.ebay_price,
     lastError: link.last_error,

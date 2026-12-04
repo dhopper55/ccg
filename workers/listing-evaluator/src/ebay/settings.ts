@@ -165,3 +165,43 @@ export async function handleEbayCreateLocation(request: Request, env: Env): Prom
     .bind(SHOP_LOCATION_KEY).run();
   return jsonResponse({ ok: true, merchantLocationKey: SHOP_LOCATION_KEY });
 }
+
+// GET /api/admin-v2/ebay/taxonomy?q=guitar+effects+pedal   eBay category suggestions, with every
+//                                                          ancestor's id
+// GET /api/admin-v2/ebay/taxonomy?subtree=<categoryId>      that category's children (id, name, leaf)
+// Admin lookup for picking the right eBay categories (used to re-file pedals 2026-12-04).
+export async function handleEbayTaxonomy(request: Request, env: Env): Promise<Response> {
+  const params = new URL(request.url).searchParams;
+  const subtree = normalizeText(params.get('subtree'), '').trim();
+  if (subtree) {
+    const result = await ebayFetch<{
+      categorySubtreeNode?: { childCategoryTreeNodes?: Array<{ category: { categoryId: string; categoryName: string }; leafCategoryTreeNode?: boolean }> };
+    }>(env, '/commerce/taxonomy/v1/category_tree/0/get_category_subtree', { query: { category_id: subtree } });
+    if (!result.ok) return jsonResponse({ message: result.message }, 502);
+    return jsonResponse({
+      children: (result.data.categorySubtreeNode?.childCategoryTreeNodes || []).map((n) => ({
+        id: n.category.categoryId,
+        name: n.category.categoryName,
+        leaf: Boolean(n.leafCategoryTreeNode),
+      })),
+    });
+  }
+  const q = normalizeText(params.get('q'), '').trim();
+  if (!q) return jsonResponse({ message: 'Pass q or subtree.' }, 400);
+  const result = await ebayFetch<{
+    categorySuggestions?: Array<{
+      category: { categoryId: string; categoryName: string };
+      categoryTreeNodeAncestors?: Array<{ categoryId: string; categoryName: string; categoryTreeNodeLevel: number }>;
+    }>;
+  }>(env, '/commerce/taxonomy/v1/category_tree/0/get_category_suggestions', { query: { q: q.slice(0, 100) } });
+  if (!result.ok) return jsonResponse({ message: result.message }, 502);
+  return jsonResponse({
+    suggestions: (result.data.categorySuggestions || []).map((s) => ({
+      id: s.category.categoryId,
+      name: s.category.categoryName,
+      ancestors: [...(s.categoryTreeNodeAncestors || [])]
+        .sort((a, b) => a.categoryTreeNodeLevel - b.categoryTreeNodeLevel)
+        .map((a) => ({ id: a.categoryId, name: a.categoryName })),
+    })),
+  });
+}

@@ -16,6 +16,7 @@ import {
   dbListOpenStripeCheckoutOrders,
   dbMarkStripeCheckoutOrderPaid,
   dbReleaseStripeCheckoutOrder,
+  dbListOrderInventoryQuantities,
 } from './db.js';
 import { toBooleanInput } from '../utils/misc.js';
 import { parseCurrencyAmount } from '../utils/money.js';
@@ -297,7 +298,7 @@ export async function handleAdminV2OrderRefund(orderId: string, env: Env): Promi
     return jsonResponse({ message: 'Only paid orders can be refunded.' }, 409);
   }
   if (normalizeText(order.checkout_type, '') === 'manual') {
-    return jsonResponse({ message: 'Manual orders are refunded by marking the item unsold in inventory.' }, 409);
+    return refundManualOrder(normalizedOrderId, order, env);
   }
 
   const provider = normalizeText(order.checkout_provider, '') || (normalizeText(order.stripe_checkout_session_id, '') ? 'stripe' : 'cash');
@@ -390,6 +391,91 @@ export async function handleAdminV2OrderRefund(orderId: string, env: Env): Promi
     stripeRefundId,
     stripeRefundAmountCents,
     stripeRetainedFeeCents,
+  });
+}
+
+// Refund of a manual order (Reverb sync, Gear Exchange, or marked sold in admin). The money
+// was already returned on the marketplace, so nothing is charged back here: this records the
+// refund and puts the item back up for sale. Marking it sold cleared its sales channels and its
+// Reverb/GX links (those listings were ended), so it comes back on the CCG site only and is
+// re-added to Reverb, GX or eBay by hand.
+async function refundManualOrder(orderId: string, order: Record<string, unknown>, env: Env): Promise<Response> {
+  const now = new Date().toISOString();
+  const channel = normalizeText(order.channel, '') || 'manual';
+  const marketplaceRef = normalizeText(order.channel_order_ref, '');
+
+  await dbUnwindRefundedOrderInventory(orderId, order, env);
+
+  const restored: Array<{ id: number; ccgNumber: string; title: string }> = [];
+  const warnings: string[] = [];
+  for (const { inventoryItemId } of await dbListOrderInventoryQuantities(orderId, env)) {
+    const row = await env.DB.prepare(
+      'SELECT id, ccg_number, title, COALESCE(only_in_store, 0) AS only_in_store FROM ccg_inventory_items WHERE id = ? LIMIT 1'
+    ).bind(inventoryItemId).first<{ id: number; ccg_number: string | null; title: string | null; only_in_store: number }>();
+    if (!row) continue;
+    await env.DB.prepare(
+      `UPDATE ccg_inventory_items
+       SET queue = 'For Sale',
+           sales_channel_ccg = ?,
+           sold_ship_cost_accounted = 0,
+           for_sale_date = COALESCE(for_sale_date, ?),
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = ?`
+    ).bind(Number(row.only_in_store) === 1 ? 0 : 1, now.slice(0, 10), row.id).run();
+    const title = normalizeText(row.title, '');
+    restored.push({ id: row.id, ccgNumber: normalizeText(row.ccg_number, ''), title });
+
+    // A partial sale of a multi-unit item sold a split-off copy; that copy is what comes back,
+    // so flag it rather than guess which row to merge it into.
+    const sibling = title
+      ? await env.DB.prepare(
+        `SELECT ccg_number FROM ccg_inventory_items
+         WHERE id <> ? AND title = ? AND COALESCE(is_sold, 0) = 0 AND COALESCE(for_sale, 0) = 1
+         ORDER BY id DESC LIMIT 1`
+      ).bind(row.id, title).first<{ ccg_number: string | null }>()
+      : null;
+    if (sibling) {
+      warnings.push(`${normalizeText(row.ccg_number, `Item ${row.id}`)} has the same title as ${normalizeText(sibling.ccg_number, 'another for-sale item')}. If it was split off a multi-unit sale, merge the quantities by hand.`);
+    }
+  }
+
+  const fundsReversal = parseOrderBoolean(order.money_accounted)
+    ? await dbReverseOrderFundsAccounting(orderId, env)
+    : null;
+
+  await dbUpdateTableById('orders', orderId, {
+    status: 'refunded',
+    refunded_at: now,
+    cancelled_at: now,
+    stripe_payment_status: 'not_applicable',
+    money_accounted: fundsReversal ? 0 : order.money_accounted,
+    updated_at: now,
+  }, env);
+  await env.DB.prepare(
+    "UPDATE order_payments SET status = 'refunded', updated_at = CURRENT_TIMESTAMP WHERE order_id = ?"
+  ).bind(orderId).run()
+    .catch((error: unknown) => logOrderError('order.refund.payments_mark_failed', { orderId, ...describeError(error) }));
+
+  const itemList = restored.map((item) => item.ccgNumber || `item ${item.id}`).join(', ') || 'no items';
+  const message = `${channel === 'reverb' ? 'Reverb' : 'Manual'} order${marketplaceRef ? ` #${marketplaceRef}` : ''} marked refunded. `
+    + `Back for sale on the CCG site: ${itemList}.`
+    + `${fundsReversal ? ' Accounted funds were removed.' : ''}`
+    + `${channel === 'reverb' || channel === 'gear_exchange' ? ' Its marketplace listing was ended when it sold, so re-add it to Reverb, Gear Exchange or eBay from the item page.' : ''}`;
+  await dbRecordOrderEvent(orderId, {
+    eventType: 'refund_succeeded',
+    fromStatus: 'paid',
+    toStatus: 'refunded',
+    source: 'admin_v2',
+    sourceId: marketplaceRef || channel,
+    message,
+    payloadJson: JSON.stringify({ provider: 'manual', channel, marketplaceRef, restored, fundsReversal, warnings }),
+  }, env);
+
+  return jsonResponse({
+    message: warnings.length > 0 ? `${message} ${warnings.join(' ')}` : message,
+    provider: 'manual',
+    restored,
+    warnings,
   });
 }
 
