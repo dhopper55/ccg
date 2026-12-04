@@ -56,6 +56,7 @@ type InventoryRecord = {
   gxListingId?: number | null;
   gxStatus?: string | null;
   clListingId?: string | null;
+  offerUpListingId?: string | null;
   salesChannelEbay?: boolean;
   unitPurchasePrice?: number | null;
   privatePartyValue?: number | null;
@@ -86,7 +87,7 @@ type InventoryFilters = {
   marked: 'all' | 'yes' | 'no';
   personal: 'all' | 'yes' | 'no';
   shipping: '' | 'yes' | 'no';
-  salesChannel: '' | 'ccg_only' | 'ccg_fbm' | 'ccg_reverb' | 'ccg_fbm_reverb' | 'on_gx' | 'on_cl' | 'on_ebay' | 'not_ccg' | 'not_for_sale';
+  salesChannel: '' | 'ccg_only' | 'ccg_fbm' | 'ccg_reverb' | 'ccg_fbm_reverb' | 'on_gx' | 'on_cl' | 'on_offerup' | 'on_ebay' | 'not_ccg' | 'not_for_sale';
   tagReprint: boolean;
   // Empty = every location.
   storageLocationIds: string[];
@@ -261,7 +262,7 @@ const InventoryManager = () => {
       : searchParams.get('shipping') === 'no'
         ? 'no'
         : '',
-    salesChannel: (['ccg_only', 'ccg_fbm', 'ccg_reverb', 'ccg_fbm_reverb', 'on_gx', 'on_cl', 'on_ebay', 'not_ccg', 'not_for_sale'] as readonly string[]).includes(
+    salesChannel: (['ccg_only', 'ccg_fbm', 'ccg_reverb', 'ccg_fbm_reverb', 'on_gx', 'on_cl', 'on_offerup', 'on_ebay', 'not_ccg', 'not_for_sale'] as readonly string[]).includes(
       searchParams.get('salesChannel') || '',
     )
       ? (searchParams.get('salesChannel') as InventoryFilters['salesChannel'])
@@ -1077,6 +1078,16 @@ const InventoryManager = () => {
                           />
                         </Tooltip>
                       ) : null}
+                      {record.offerUpListingId ? (
+                        <Tooltip title="Listed on OfferUp">
+                          <Box
+                            component="img"
+                            src="/images/offerup.svg"
+                            alt="OfferUp"
+                            sx={{ width: 14, height: 14, display: 'inline-flex', verticalAlign: 'text-bottom', ml: 0.75 }}
+                          />
+                        </Tooltip>
+                      ) : null}
                     </Link>
                   </Stack>
                 </TableCell>
@@ -1217,6 +1228,16 @@ const InventoryManager = () => {
                           src="/images/cl.png"
                           alt="Craigslist"
                           sx={{ width: 14, height: 14, display: 'inline-flex', flexShrink: 0, borderRadius: '2px' }}
+                        />
+                      </Tooltip>
+                    ) : null}
+                    {record.offerUpListingId ? (
+                      <Tooltip title="Listed on OfferUp">
+                        <Box
+                          component="img"
+                          src="/images/offerup.svg"
+                          alt="OfferUp"
+                          sx={{ width: 14, height: 14, display: 'inline-flex', flexShrink: 0 }}
                         />
                       </Tooltip>
                     ) : null}
@@ -1581,6 +1602,7 @@ const InventoryManager = () => {
                           <MenuItem value="ccg_fbm_reverb">CCG, FBM, & Reverb</MenuItem>
                           <MenuItem value="on_gx">On Gear Exchange</MenuItem>
                           <MenuItem value="on_cl">On Craigslist</MenuItem>
+                          <MenuItem value="on_offerup">On OfferUp</MenuItem>
                           <MenuItem value="on_ebay">On eBay</MenuItem>
                           <MenuItem value="not_ccg">Not On CCG</MenuItem>
                           <MenuItem value="not_for_sale">Not For Sale</MenuItem>

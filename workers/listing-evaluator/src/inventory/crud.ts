@@ -7,6 +7,7 @@ import { normalizeInventoryImageEntries, INVENTORY_MAX_IMAGES } from '../utils/i
 import { dbCreateInventoryItems, dbReplaceInventoryImagesByItemIds, dbDeleteInventoryItemsByIds, dbListMarkedInventoryRowsForPackage, dbReplaceInventoryTagsByItemIds, normalizeInventoryTagsInput } from './db-write.js';
 import { dbUpsertInventoryAddtl } from './addtl.js';
 import { clFieldsFromBody, dbSetInventoryClListing } from './craigslist.js';
+import { offerUpFieldsFromBody, dbSetInventoryOfferUpListing } from './offerup.js';
 import { ensureInventoryHostedImageUrls, purgeOrphanedInventoryImagesForDeletedRows } from './db-images.js';
 import { dbGetInventoryItem, dbFindInventoryBySourceListingId, dbFindInventoryBySaleUrl, dbFindRecentDuplicateInventoryCreate, dbCcgNumberExists } from './db-core.js';
 import { dbInventoryCategoryExists } from './categories.js';
@@ -194,6 +195,8 @@ export async function handleInventoryCreate(request: Request, env: Env): Promise
   const clParsed = await clFieldsFromBody(body);
   if (clParsed && 'error' in clParsed) return jsonResponse({ message: clParsed.error }, 400);
   const clFields = clParsed?.fields;
+  const offerUpParsed = offerUpFieldsFromBody(body);
+  if (offerUpParsed && 'error' in offerUpParsed) return jsonResponse({ message: offerUpParsed.error }, 400);
   // A brand-new item can't be listed on Reverb yet; that only happens via the
   // Add to Reverb action once the item exists and has been saved.
   const salesChannelReverb = false;
@@ -472,6 +475,9 @@ export async function handleInventoryCreate(request: Request, env: Env): Promise
   }
   if (clFields?.clListingId && !(await dbSetInventoryClListing(Number(inserted.firstId), clFields, env))) {
     return jsonResponse({ message: 'Inventory item was created, but its Craigslist link failed to save.' }, 500);
+  }
+  if (offerUpParsed?.offerUpListingId && !(await dbSetInventoryOfferUpListing(Number(inserted.firstId), offerUpParsed.offerUpListingId, env))) {
+    return jsonResponse({ message: 'Inventory item was created, but its OfferUp link failed to save.' }, 500);
   }
 
   await insertActivityLogBestEffort(env, {

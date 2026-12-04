@@ -632,6 +632,7 @@ export async function handleEbaySyncSold(env: Env): Promise<Response> {
       if (record.reverbListingId) warnings.push('Still live on Reverb — end it there.');
       if (record.fbListingId) warnings.push('Still on FBM — mark it sold on Facebook.');
       if (record.clListingId) warnings.push('Still on Craigslist — delete the post.');
+      if ((record as { offerUpListingId?: unknown }).offerUpListingId) warnings.push('Still on OfferUp — mark it sold there.');
       processed.push({ ccgNumber, title: normalizeText(record.saleTitle, ''), soldAmount, orderId: order.orderId, warnings });
     }
   }

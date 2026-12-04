@@ -8,6 +8,7 @@ import { dbCreateInventoryItems, dbUpdateInventoryById, dbReplaceInventoryImages
 import { ensureInventoryHostedImageUrls } from './db-images.js';
 import { dbUpsertInventoryAddtl, dbSetInventoryFbGroups } from './addtl.js';
 import { clFieldsFromBody, dbSetInventoryClListing } from './craigslist.js';
+import { offerUpFieldsFromBody, dbSetInventoryOfferUpListing } from './offerup.js';
 import { dbGetGxLinkForItem } from '../gx/db.js';
 import { syncGxListingOnSave } from '../gx/handlers.js';
 import { syncEbayListingOnSave, dbGetEbayLink, endEbayListingForItem } from '../ebay/listing.js';
@@ -178,6 +179,8 @@ export async function handleInventoryUpdate(request: Request, path: string, env:
   const clParsed = await clFieldsFromBody(body);
   if (clParsed && 'error' in clParsed) return jsonResponse({ message: clParsed.error }, 400);
   const clFields = clParsed?.fields;
+  const offerUpParsed = offerUpFieldsFromBody(body);
+  if (offerUpParsed && 'error' in offerUpParsed) return jsonResponse({ message: offerUpParsed.error }, 400);
   const salesChannelGearExchange = toBooleanInput(body.salesChannelGearExchange, false);
   const salesChannelOfferUp = toBooleanInput(body.salesChannelOfferUp, false);
   // System-managed (like Reverb/GX): on eBay exactly when an eBay listing is linked.
@@ -555,6 +558,9 @@ export async function handleInventoryUpdate(request: Request, path: string, env:
     if (clFields && !(await dbSetInventoryClListing(recordIdNum, clFields, env))) {
       return jsonResponse({ message: 'Unable to update remaining inventory item Craigslist link.' }, 500);
     }
+    if (offerUpParsed && !(await dbSetInventoryOfferUpListing(recordIdNum, offerUpParsed.offerUpListingId, env))) {
+      return jsonResponse({ message: 'Unable to update remaining inventory item OfferUp link.' }, 500);
+    }
 
     const soldCcgNumber = await generateUniqueCcgNumber(env);
     if (!soldCcgNumber) return jsonResponse({ message: 'Unable to generate sold item CCG Number. Please try again.' }, 500);
@@ -905,6 +911,9 @@ export async function handleInventoryUpdate(request: Request, path: string, env:
   }
   if (clFields && !(await dbSetInventoryClListing(Number.parseInt(recordId, 10), clFields, env))) {
     return jsonResponse({ message: 'Unable to update inventory item Craigslist link.' }, 500);
+  }
+  if (offerUpParsed && !(await dbSetInventoryOfferUpListing(Number.parseInt(recordId, 10), offerUpParsed.offerUpListingId, env))) {
+    return jsonResponse({ message: 'Unable to update inventory item OfferUp link.' }, 500);
   }
 
   // Sold cascade logic

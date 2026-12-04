@@ -146,7 +146,7 @@ type InventoryItemRecord = {
   salesChannelGearExchange?: boolean;
   gxListing?: GxListingInfo | null;
   ebayListing?: EbayListingInfo | null;
-  salesChannelOfferUp?: boolean;
+  offerUpListingId?: string | null;
   salesChannelEbay?: boolean;
   salesChannelNextdoor?: boolean;
   salesChannelOther?: boolean;
@@ -302,7 +302,7 @@ type FormState = {
   clPostType: '' | 'owner' | 'dealer';
   clPostedAt: string;
   salesChannelGearExchange: boolean;
-  salesChannelOfferUp: boolean;
+  offerUpListingId: string;
   salesChannelEbay: boolean;
   salesChannelNextdoor: boolean;
   salesChannelOther: boolean;
@@ -523,7 +523,7 @@ const DEFAULT_FORM: FormState = {
   clPostType: '',
   clPostedAt: '',
   salesChannelGearExchange: false,
-  salesChannelOfferUp: false,
+  offerUpListingId: '',
   salesChannelEbay: false,
   salesChannelNextdoor: false,
   salesChannelOther: false,
@@ -1060,6 +1060,35 @@ function ClListingLink({ clListingId, clPostType }: { clListingId: string; clPos
         aria-label="Open Craigslist post"
       >
         <Box component="img" src="/images/cl.png" alt="" sx={{ width: 20, height: 20 }} />
+      </IconButton>
+    </Tooltip>
+  );
+}
+
+// OfferUp listing ids are the last part of offerup.com/item/detail/<id>. A pasted link is opened
+// as-is until the save turns it into the id.
+function getOfferUpListingUrl(offerUpListingId: string): string | null {
+  const value = offerUpListingId.trim();
+  if (!value) return null;
+  if (/^https?:\/\//i.test(value)) return value;
+  if (!/^[A-Za-z0-9-]+$/.test(value)) return null;
+  return `https://offerup.com/item/detail/${value}`;
+}
+
+function OfferUpListingLink({ offerUpListingId }: { offerUpListingId: string }) {
+  const url = getOfferUpListingUrl(offerUpListingId);
+  if (!url) return null;
+  return (
+    <Tooltip title="Open OfferUp listing">
+      <IconButton
+        size="small"
+        component="a"
+        href={url}
+        target="_blank"
+        rel="noopener noreferrer"
+        aria-label="Open OfferUp listing"
+      >
+        <Box component="img" src="/images/offerup.svg" alt="" sx={{ width: 20, height: 20 }} />
       </IconButton>
     </Tooltip>
   );
@@ -1880,7 +1909,7 @@ const InventoryItem = () => {
             clPostType: record.clPostType || '',
             clPostedAt: (record.clPostedAt || '').slice(0, 10),
             salesChannelGearExchange: Boolean(record.salesChannelGearExchange),
-            salesChannelOfferUp: Boolean(record.salesChannelOfferUp),
+            offerUpListingId: record.offerUpListingId || '',
             salesChannelEbay: Boolean(record.salesChannelEbay),
             salesChannelNextdoor: Boolean(record.salesChannelNextdoor),
             salesChannelOther: Boolean(record.salesChannelOther),
@@ -2019,7 +2048,7 @@ const InventoryItem = () => {
             clPostType: '',
             clPostedAt: '',
             salesChannelGearExchange: Boolean(record.salesChannelGearExchange),
-            salesChannelOfferUp: Boolean(record.salesChannelOfferUp),
+            offerUpListingId: '',
             salesChannelEbay: Boolean(record.salesChannelEbay),
             salesChannelNextdoor: Boolean(record.salesChannelNextdoor),
             salesChannelOther: Boolean(record.salesChannelOther),
@@ -2400,7 +2429,7 @@ const InventoryItem = () => {
     // salesChannelReverb is intentionally omitted: it's system-managed, driven by
     // reverbListingId via the Add to Reverb / Delete From Reverb action.
     salesChannelGearExchange: form.salesChannelGearExchange,
-    salesChannelOfferUp: form.salesChannelOfferUp,
+    offerUpListingId: form.offerUpListingId.trim() || null,
     salesChannelEbay: form.salesChannelEbay,
     salesChannelNextdoor: form.salesChannelNextdoor,
     salesChannelOther: form.salesChannelOther,
@@ -2756,9 +2785,9 @@ const InventoryItem = () => {
   const handleSubmitWithSoldCheck = () => {
     if (isSubmitting) return;
     // If toggling sold on for the first time, confirm first. An active FBM listing or
-    // Craigslist post has to be ended there before we clear the link here.
+    // Craigslist post or OfferUp listing has to be ended there before we clear the link here.
     if (form.isSold && !wasSoldOnLoad) {
-      if ((form.fbListingId.trim() || form.clListingId.trim()) && isFullQuantitySale) {
+      if ((form.fbListingId.trim() || form.clListingId.trim() || form.offerUpListingId.trim()) && isFullQuantitySale) {
         setFbmSoldWarningOpen(true);
       } else {
         setSoldConfirmOpen(true);
@@ -2847,9 +2876,9 @@ const InventoryItem = () => {
           ...createSavePayload(images),
           // CCG Eval: lets the server refuse this save if Claude updated the item after it loaded.
           ...(editId ? { claudeGuardSince: claudeGuardSinceRef.current } : {}),
-          // Selling the last unit ends the FBM listing and Craigslist post (confirmed via the
-          // warning dialog); a partial-quantity sale leaves them up for the remaining stock.
-          ...(form.isSold && !wasSoldOnLoad && isFullQuantitySale ? { fbListingId: null, clListingId: null } : {}),
+          // Selling the last unit ends the FBM listing, Craigslist post and OfferUp listing (confirmed
+          // via the warning dialog); a partial-quantity sale leaves them up for the remaining stock.
+          ...(form.isSold && !wasSoldOnLoad && isFullQuantitySale ? { fbListingId: null, clListingId: null, offerUpListingId: null } : {}),
         }),
         credentials: 'same-origin',
       });
@@ -3021,7 +3050,7 @@ const InventoryItem = () => {
     form.salesChannelReverb ? 'Reverb' : null,
     gxListing ? 'GX' : null,
     form.metaStore ? 'Meta' : null,
-    form.salesChannelOfferUp ? 'OfferUp' : null,
+    form.offerUpListingId.trim() ? 'OfferUp' : null,
     form.salesChannelEbay ? 'EBay' : null,
     form.salesChannelNextdoor ? 'Nextdoor' : null,
     form.salesChannelOther ? 'Other' : null,
@@ -4495,11 +4524,6 @@ const InventoryItem = () => {
                         <FlagChip label="CCG" checked={form.salesChannelCcg} onChange={(next) => setField('salesChannelCcg', next)} />
                         <FlagChip label="Meta Store" checked={form.metaStore} onChange={(next) => setField('metaStore', next)} />
                         <FlagChip
-                          label="OfferUp"
-                          checked={form.salesChannelOfferUp}
-                          onChange={(next) => setField('salesChannelOfferUp', next)}
-                        />
-                        <FlagChip
                           label="Nextdoor"
                           checked={form.salesChannelNextdoor}
                           onChange={(next) => setField('salesChannelNextdoor', next)}
@@ -4755,6 +4779,18 @@ const InventoryItem = () => {
                           </span>
                         </Tooltip>
                       )}
+                      </Stack>
+                      {/* OfferUp */}
+                      <Stack direction="row" sx={{ gap: 1, flexWrap: 'wrap', alignItems: 'center', mt: 1.5 }}>
+                        <TextField
+                          size="small"
+                          label="OfferUp Listing ID"
+                          placeholder="Listing id or link"
+                          value={form.offerUpListingId}
+                          onChange={(event) => setField('offerUpListingId', event.target.value)}
+                          sx={{ width: { xs: 1, sm: 260 } }}
+                        />
+                        <OfferUpListingLink offerUpListingId={form.offerUpListingId} />
                       </Stack>
                     </Box>
 
@@ -5843,7 +5879,13 @@ const InventoryItem = () => {
         }}
       />
       <Dialog open={fbmSoldWarningOpen} onClose={() => setFbmSoldWarningOpen(false)}>
-        <DialogTitle>{form.fbListingId.trim() && form.clListingId.trim() ? 'Listed on FBM and Craigslist' : form.clListingId.trim() ? 'Listed on Craigslist' : 'Listed on FBM'}</DialogTitle>
+        <DialogTitle>
+          {`Listed on ${[
+            form.fbListingId.trim() ? 'FBM' : null,
+            form.clListingId.trim() ? 'Craigslist' : null,
+            form.offerUpListingId.trim() ? 'OfferUp' : null,
+          ].filter(Boolean).join(' and ')}`}
+        </DialogTitle>
         <DialogContent>
           {form.fbListingId.trim() ? (
             <Stack direction="row" sx={{ alignItems: 'center', gap: 1 }}>
@@ -5859,6 +5901,14 @@ const InventoryItem = () => {
                 Delete the Craigslist post first.
               </DialogContentText>
               <ClListingLink clListingId={form.clListingId} clPostType={form.clPostType} />
+            </Stack>
+          ) : null}
+          {form.offerUpListingId.trim() ? (
+            <Stack direction="row" sx={{ alignItems: 'center', gap: 1 }}>
+              <DialogContentText>
+                Mark the OfferUp listing sold first.
+              </DialogContentText>
+              <OfferUpListingLink offerUpListingId={form.offerUpListingId} />
             </Stack>
           ) : null}
         </DialogContent>

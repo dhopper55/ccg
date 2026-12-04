@@ -146,6 +146,7 @@ async function recordGxSale(
           }
           if (normalizeText(item.fbListingId, '')) warnings.push('The FBM listing is still live — mark it sold on Facebook.');
           if (normalizeText((item as { clListingId?: unknown }).clListingId, '')) warnings.push('The Craigslist post is still live — delete it on Craigslist.');
+          if (normalizeText((item as { offerUpListingId?: unknown }).offerUpListingId, '')) warnings.push('The OfferUp listing is still live — mark it sold on OfferUp.');
         }
       }
     }
