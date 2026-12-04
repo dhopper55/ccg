@@ -186,7 +186,9 @@ const EbaySettings = () => {
             ) : (
               <Button
                 variant="contained"
-                href="/api/admin-v2/ebay/connect"
+                // A real page load: the admin theme routes `href` through the in-app router, which
+                // never reaches the Worker (got the admin 404 on 2026-12-03).
+                onClick={() => window.location.assign('/api/admin-v2/ebay/connect')}
                 disabled={!status.keysConfigured || !status.settings.ruName}
                 startIcon={<IconifyIcon icon="material-symbols:link-rounded" />}
               >

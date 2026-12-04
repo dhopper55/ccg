@@ -134,7 +134,7 @@ const EbayListingWizard = ({ open, itemId, onClose, onListed }: EbayListingWizar
         {isLoading && !data ? <CircularProgress size={24} /> : null}
         {error ? <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert> : null}
         {data ? (
-          <Stack spacing={2}>
+          <Stack direction="column" spacing={2}>
             {data.missing.length ? (
               <Alert severity="warning">Before listing: {data.missing.join(' · ')}</Alert>
             ) : null}
