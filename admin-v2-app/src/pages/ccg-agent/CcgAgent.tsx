@@ -23,6 +23,7 @@ import {
   Typography,
 } from '@mui/material';
 import { useSnackbar } from 'notistack';
+import ChannelQueue from './ChannelQueue';
 
 // CCG Agent: the always-on local tool (home PC / MacBook) that runs jobs queued here.
 // Instances each have a key; only one is Active (allowed to take jobs) at a time.
@@ -666,6 +667,9 @@ export default function CcgAgent() {
           </Table>
         </TableContainer>
       </Paper>
+
+      {/* ---------------- Channel queue ---------------- */}
+      <ChannelQueue />
 
       {/* ---------------- Logs ---------------- */}
       <Paper sx={{ p: { xs: 3, md: 4 }, width: 1, display: 'block' }}>

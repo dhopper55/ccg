@@ -63,6 +63,12 @@ loads the module, but no new FBM jobs get queued while both switches are off.
   minutes; add it back when resuming.
 - **Admin menu:** "Settings" now has two entries, System (`/system-settings`) and Agent
   (`/ccg-agent`).
+- **2026-12-05: the channel queue, phase 1** (§3.10): a separate queue of listing work for the
+  offline channels (OfferUp, FBM, Craigslist) that the agent drains on its own poll timer. Phase 1
+  has stub handlers only; events are added by hand in Admin.
+- **The shop PC ("Shop Win11 Pro") is the active instance**, launcher-managed and self-updating
+  from `main`. As of 2026-12-05 it's reachable over Windows App only on the shop network
+  (`CCG-Agent.local`); Tailscale was removed, so remote access needs a replacement (§5).
 
 ### Other loose ends
 - **The Windows home PC isn't set up yet** (a Minisforum mini PC with Windows 11 Pro was
@@ -89,6 +95,9 @@ Claude subscription on a real machine.
   active, which code version runs, the job queue and logs.
 
 ### Tools (modules), in build order
+
+Besides the modules below, the agent drains the **channel queue** (§3.10): listing work for
+OfferUp, Facebook Marketplace and Craigslist, kept apart from the job queue.
 
 | Module | Status | What it does |
 |---|---|---|
@@ -122,7 +131,8 @@ Claude subscription on a real machine.
 6. **Remote updates are pull-based.** Admin holds a "desired version" (git branch, tag or full
    commit SHA). Launcher-managed instances switch to it on their own.
 7. **Remote access to the home PC is RDP over Tailscale**, never with port 3389 open to the
-   internet. Windows **Pro** is required to accept RDP connections.
+   internet. Windows **Pro** is required to accept RDP connections. *(2026-12-05: Tailscale was
+   later removed; a replacement for remote access is still to be chosen. See §5.)*
 8. **Code lives in the CCG repo** as this subfolder (`ccg-agent/`), not a separate repo. The PC
    does a sparse clone of only this folder.
 9. **Language: Python.** It matches `ccg-fbm-sync` (Playwright, Python) so FBM code can be
@@ -200,6 +210,15 @@ key. The admin API is routed **after** `requireAuth`, so it is protected by the 
 | `/api/agent/jobs/:id/complete` | `{status: 'done'\|'failed', result?, error?}`. Returns **409** if the job isn't claimed by this instance (cancelled or expired) |
 | `/api/agent/logs` | `{entries: [{ts, level, message, jobId?}]}` (up to 200 per call) |
 
+Channel queue (§3.10):
+
+| Endpoint | Body → response |
+|---|---|
+| `/api/agent/channel/claim` | `{}` → `{event \| null}`: the oldest queued event, now `processing` on this instance. **423** if not active |
+| `/api/agent/channel/:id/complete` | `{success: bool, message}`. **409** if the event isn't `processing` on this instance |
+
+The heartbeat response also carries `channelPollSeconds`.
+
 An unknown or deleted key gets **401 `invalid_key`**. Missing tables give **503 `missing_tables`**.
 
 **Admin API** (admin login):
@@ -213,6 +232,10 @@ An unknown or deleted key gets **401 `invalid_key`**. Missing tables give **503 
 | `POST /api/admin-v2/agent/jobs/:id/cancel\|retry` | Cancel a queued or running job. Retry queues a copy of a finished job |
 | `GET /api/admin-v2/agent/logs` | `?instanceId=&jobId=&limit=` |
 | `POST /api/admin-v2/agent/settings` | `{desiredRef}` |
+| `GET /api/admin-v2/agent/channel` | Channel events (`?status=&channel=&ccg=&limit=`), counts, event types, poll interval |
+| `POST /api/admin-v2/agent/channel` | `{type, ccgNumber}`: add an event by hand |
+| `POST /api/admin-v2/agent/channel/:id/cancel\|requeue\|fail` | Cancel a queued event; Requeue a failed or cancelled one (a new copy); mark a stuck `processing` event failed |
+| `POST /api/admin-v2/agent/channel-settings` | `{pollSeconds}` (10 to 3600) |
 
 **For other Worker code:** call `enqueueAgentJob(env, {module, type, payload, createdBy, dedupeKey, maxAttempts})`
 from `store.ts`. `dedupeKey` ensures at most one queued or running job per key (for example
@@ -229,7 +252,9 @@ from `store.ts`. `dedupeKey` ensures at most one queued or running job per key (
   (default **1**), `claimed_by`, `lease_expires_at`, `result_json`, `error`, plus timestamps.
 - **`agent_logs`**: `instance_id`, `job_id`, `ts`, `level`, `message`. Lines older than 14
   days are pruned now and then on insert.
-- **`agent_settings`**: key/value. `desired_ref` (default `main`).
+- **`agent_settings`**: key/value. `desired_ref` (default `main`), `channel_poll_seconds`
+  (default 60), plus the eval and scout settings.
+- **`channel_queue`** (`d1-add-channel-queue.sql`, applied 2026-12-05): see §3.10.
 
 All timestamps are Unix epoch milliseconds.
 
@@ -392,6 +417,70 @@ module. If Facebook is logged out, the job goes back to the queue with `fb_login
 
 ---
 
+### 3.10 Channel queue (`ccg_agent/channels.py`, `src/agent/channel.ts`)
+
+**Why it exists.** CCG's sales channels come in three kinds:
+
+| Kind | Channels | What happens when an item is saved in CCG |
+|---|---|---|
+| Feed (pull) | Google Merchant feed | Nothing; Google pulls the feed |
+| API | Reverb, Gear Exchange, eBay | The Worker updates them during the save |
+| Offline (no usable API) | Facebook Marketplace, Craigslist, OfferUp (more to come) | Nothing automatic; adds are kicked off by hand, edits and deletes done by hand |
+
+The channel queue is for the offline kind: the work is queued, and the agent does it with a
+browser. Feed and API channels are unchanged.
+
+**Why a separate table, not `agent_jobs`** (decided 2026-12-05): it's a per-item history of
+channel work (filterable by CCG number), and later phases add channel rules that don't belong in
+the generic job queue: per-channel pacing (OfferUp about one post every 2 minutes), merging
+repeated updates for an item, a delete cancelling a pending add.
+
+**Event types:** `offerup_item_add|update|delete`, `fbm_item_add|update|delete`,
+`cl_item_add|update|delete`. The `channel` column is the prefix (`offerup`, `fbm`, `cl`).
+
+**Table `channel_queue`:** `id`, `type`, `channel`, `inventory_item_id`, `ccg_number`, `status`,
+`result_message`, `created_at`, `created_by`, `claimed_by` (instance), `claimed_at`,
+`finished_at`, `requeued_from`. Statuses:
+
+```
+queued ──claim──▶ processing ──▶ success | failed
+   └──Cancel (Admin)──▶ cancelled
+failed / cancelled ──Requeue (Admin)──▶ a NEW queued row (requeued_from = the original)
+processing, stuck ──Mark failed (Admin)──▶ failed
+```
+
+"Processed" means success, failed or cancelled; the result is success or not; the message is
+`success` or the error.
+
+**How the agent works it:** the main loop drains the queue every `channel_poll_seconds` (Admin,
+default 60s; the agent learns it from the heartbeat). A drain claims the oldest queued event,
+runs its handler (the `HANDLERS` table in `channels.py`, one entry per type), reports the result,
+and repeats until the queue is empty. Only the active instance can claim. Events run one at a
+time on the main thread, between ordinary jobs, so a long job (an eval run) delays them; that's
+accepted for now. Log lines are tagged with the event id, so the event's dialog in Admin shows
+them.
+
+**No automatic retry, ever.** An event left `processing` (the agent stopped mid-event) is *not*
+re-run, because a half-finished listing must not be posted twice. After 10 minutes Admin offers
+**Mark failed**; check the channel, then **Requeue** if needed. Requeue is the only retry.
+
+**Duplicates:** queuing an event that's already queued for the same item returns the existing
+one (`enqueueChannelEvent`).
+
+**Admin:** Settings › Agent › **Channel queue**: counts, the poll interval, an **Add event** form
+(type + CCG number), filters (status, channel, CCG number), and the events table with Cancel,
+Requeue and Mark failed. Clicking a row shows its details and agent log.
+
+**Phases:**
+
+| Phase | Scope | Status |
+|---|---|---|
+| 1 | Table, agent drain loop, Admin section; events added by hand; **stub handlers** (all succeed except `cl_item_update`, which fails on purpose so Requeue can be tried) | **Built 2026-12-05** |
+| 2 | Queue events automatically: list/add actions, saves that change listed fields, sales (delete on the other channels). Call `enqueueChannelEvent()` from the Worker | Planned |
+| 3+ | Real handlers per channel: OfferUp from `ccg-offerup-sync`, Craigslist from `ccg-cl-sync`, FBM from `modules/fbm` (the paused `fbm.add`/`fbm.update` jobs are retired then). Per-channel pacing and logins | Planned |
+
+---
+
 ## 4. Testing on the MacBook (before the PC exists)
 
 Prerequisites: the worker is deployed and the migration has run (both done 2026-11-24).
@@ -447,7 +536,9 @@ The full steps are in [README.md](README.md#set-up-the-windows-pc). In short:
 - **Install:** `winget install Git.Git` and `Python.Python.3.13`, then run
   `scripts/install-windows.ps1 -Key ccga_…`. It sparse-clones to `%USERPROFILE%\ccg`, sets
   user environment variables, registers and starts the "CCG Agent" scheduled task.
-- **Remote access:** Tailscale plus RDP. End a session with `scripts/rdp-disconnect.cmd` (run
+- **Remote access:** *(2026-12-05: Tailscale has been removed, so Windows App reaches the PC as
+  `CCG-Agent.local` on the shop network only. A remote option is still to be chosen: Chrome Remote
+  Desktop, Tailscale again, or a VPN on the shop router.)* Originally: Tailscale plus RDP. End a session with `scripts/rdp-disconnect.cmd` (run
   as administrator), not by closing the window, so the desktop stays unlocked for Playwright.
 
 ---
@@ -479,6 +570,9 @@ never takes jobs.
 | 4 | `fbm.delete` when an item sells on any channel; shipping changes also synced to Reverb (GX done) | Planned |
 | 5 | Harden the home PC: Tailscale, RDP, alerts | Planned |
 | 6 | `reverb` deal finder: API crawl, comps, headless Claude Code evaluation, results stored in CCG | Planned |
+| C1 | Channel queue: table, drain loop, Admin section, stub handlers (§3.10) | **Built 2026-12-05** |
+| C2 | Channel queue: automatic queuing on list / save / sale | Planned |
+| C3 | Channel queue: real OfferUp, Craigslist and FBM handlers | Planned |
 
 ## 8. Open questions
 

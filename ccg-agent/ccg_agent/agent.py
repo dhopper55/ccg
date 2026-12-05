@@ -4,7 +4,9 @@ Two threads:
   * background: heartbeat (reports status, renews the running job's lease, learns whether this
     instance is active, whether the running job was cancelled, and which version to run), ships
     log lines, and — for launcher-managed instances — checks for a new version.
-  * main: when active, claims a job, runs it, reports the result; when not, waits.
+  * main: when active, claims a job, runs it, reports the result; when not, waits. Every
+    channelPollSeconds (set in Admin) it also drains the channel queue (channels.py), one event
+    at a time, oldest first.
 
 Nothing is persisted locally: every start rebuilds its picture from the Worker.
 """
@@ -17,7 +19,7 @@ import threading
 import time
 from typing import Any
 
-from . import remote_log, version
+from . import channels, remote_log, version
 from .api import AgentApi, InvalidKey, NotActive, NotClaimed
 from .config import EXIT_UPDATED, Config
 from .modules import load_modules
@@ -58,6 +60,9 @@ class Agent:
         self.label: str | None = None
         self.heartbeat_seconds = 60
         self.claim_interval = 20
+        self.channel_poll_seconds = 60
+        self._last_channel_poll = float("-inf")
+        self._channel_api_missing = False
         self.desired_ref: str | None = None
 
         self.pending_commit: str | None = None
@@ -138,6 +143,7 @@ class Agent:
         self.label = resp.get("label")
         self.heartbeat_seconds = int(resp.get("heartbeatSeconds") or 60)
         self.claim_interval = int(resp.get("claimIntervalSeconds") or 20)
+        self.channel_poll_seconds = int(resp.get("channelPollSeconds") or 60)
         if resp.get("currentJobCancelled"):
             with self.lock:
                 if self.cancel_event and not self.cancel_event.is_set():
@@ -208,6 +214,11 @@ class Agent:
                 self._set_status("inactive")
                 self.stop.wait(15)
                 continue
+            if time.monotonic() - self._last_channel_poll >= self.channel_poll_seconds:
+                self._last_channel_poll = time.monotonic()
+                self._drain_channel_queue(api)
+                if self.stop.is_set() or self.pending_commit or not self.active:
+                    continue
             claimable = self._claimable_modules()
             blocked = [m for m in self.modules if m.name in self.availability and not self.availability[m.name][0]]
             if blocked:
@@ -215,7 +226,7 @@ class Agent:
             else:
                 self._set_status("idle")
             if not claimable:
-                self.stop.wait(self.claim_interval)
+                self.stop.wait(self._idle_wait())
                 continue
             try:
                 job = api.claim(claimable)
@@ -234,8 +245,66 @@ class Agent:
             if job:
                 self._run_job(api, job)
             else:
-                self.stop.wait(self.claim_interval)
+                self.stop.wait(self._idle_wait())
         return 0
+
+    def _idle_wait(self) -> float:
+        """Until the next job claim, or sooner if the channel queue is due first."""
+        until_channel = self.channel_poll_seconds - (time.monotonic() - self._last_channel_poll)
+        return max(1.0, min(float(self.claim_interval), until_channel))
+
+    # ------------------------------------------------------------------ channel queue
+
+    def _drain_channel_queue(self, api: AgentApi) -> None:
+        """Claims and runs channel events, oldest first, until none are left (see channels.py)."""
+        while not self.stop.is_set() and not self.pending_commit and self.active:
+            try:
+                data = api.channel_claim()
+            except NotActive:
+                self.active = False
+                return
+            except InvalidKey:
+                self.key_invalid = True
+                return
+            except Exception as exc:
+                status = getattr(getattr(exc, "response", None), "status_code", None)
+                if status == 404:  # the Worker doesn't have the channel queue yet
+                    if not self._channel_api_missing:
+                        local_log.warning("The Worker has no channel queue endpoints yet; will keep checking.")
+                    self._channel_api_missing = True
+                else:
+                    local_log.warning("Channel queue check failed (%s); will retry next poll.", exc)
+                return
+            self._channel_api_missing = False
+            if not data:
+                return
+            self._run_channel_event(api, channels.ChannelEvent.from_api(data))
+
+    def _run_channel_event(self, api: AgentApi, event: channels.ChannelEvent) -> None:
+        self._set_status("working", f"channel {event.type} {event.ccg_number}")
+        token = remote_log.current_job_id.set(event.id)  # logs show under this event in Admin
+        started = time.monotonic()
+        try:
+            log.info("Channel event %s started: %s for %s.", event.id[:8], event.type, event.ccg_number)
+            success, message = channels.run_event(event)
+            log.info("Channel event %s %s in %.1fs: %s", event.id[:8], "succeeded" if success else "FAILED",
+                     time.monotonic() - started, message)
+        finally:
+            remote_log.current_job_id.reset(token)
+        for attempt in range(5):
+            try:
+                api.channel_complete(event.id, success, message)
+                break
+            except NotClaimed:
+                log.warning("Channel event %s: result not recorded; it's no longer ours (changed in Admin).", event.id[:8])
+                break
+            except Exception as exc:
+                local_log.warning("Reporting channel event %s failed (%s); retrying.", event.id[:8], exc)
+                self.stop.wait(min(60, 5 * 2 ** attempt))
+        else:
+            log.error("Gave up reporting channel event %s; it stays 'processing' in Admin (mark it failed there).",
+                      event.id[:8])
+        self._set_status("idle")
 
     def _claimable_modules(self) -> list[str]:
         """Re-checks module availability when due (on this thread: checks may drive a browser)."""

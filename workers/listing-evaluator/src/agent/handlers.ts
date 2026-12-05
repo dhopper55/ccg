@@ -10,6 +10,8 @@
 //   POST /api/agent/fbm/item             { itemId } -> item data for a held fbm job (see fbm.ts)
 //   POST /api/agent/eval/config          model / item limit / timeout for the next eval run (eval.ts)
 //   POST /api/agent/scout/config|known|submit   Marketplace scout scan steps (scout.ts)
+//   POST /api/agent/channel/claim        -> { event | null }  oldest queued channel event (423 if not active)
+//   POST /api/agent/channel/:id/complete { success, message }  (409 if not processing on this instance)
 //   An unknown/deleted key gets 401 { error: 'invalid_key' }; the agent backs off and retries.
 //
 // Admin-facing (admin login, behind requireAuth in index.ts):
@@ -31,11 +33,35 @@
 //   GET/POST /api/admin-v2/agent/eval-settings       Claude eval models + limits (Settings > System)
 //   POST /api/admin-v2/agent/scout/run               { ignoreLimits } "Run scout now"
 //   GET/POST /api/admin-v2/agent/scout-settings      Marketplace scout schedule + limits
+//   GET  /api/admin-v2/agent/channel?status=&channel=&ccg=&limit=   channel queue events + counts
+//   POST /api/admin-v2/agent/channel                 { type, ccgNumber }  add an event by hand
+//   POST /api/admin-v2/agent/channel/:id/cancel|requeue|fail
+//   POST /api/admin-v2/agent/channel-settings        { pollSeconds }
 
 import type { Env } from '../env.js';
 import { jsonResponse } from '../utils/misc.js';
 import { agentFbmItem, fbmItemStatus, onFbmJobCompleted, queueFbmAdd } from './fbm.js';
 import { agentScoutConfig, agentScoutKnown, agentScoutSubmit, prepareScoutForClaim, queueScoutNow, dbSaveScoutSettings, scoutSettingsResponse } from './scout.js';
+import {
+  CHANNEL_STATUSES,
+  CHANNEL_TYPES,
+  CHANNELS,
+  MAX_CHANNEL_POLL_SECONDS,
+  MIN_CHANNEL_POLL_SECONDS,
+  dbCancelChannelEvent,
+  dbChannelCounts,
+  dbClaimChannelEvent,
+  dbCompleteChannelEvent,
+  dbFailStuckChannelEvent,
+  dbFindItemByCcgNumber,
+  dbGetChannelPollSeconds,
+  dbListChannelEvents,
+  dbRequeueChannelEvent,
+  dbSetChannelPollSeconds,
+  enqueueChannelEvent,
+  isChannelEventType,
+  serializeChannelEvent,
+} from './channel.js';
 import { agentEvalConfig, dbAgentEvalsLast24h, dbGetEvalSettings, dbSaveEvalSettings, evalSettingsResponse, prepareEvalForClaim } from './eval.js';
 import {
   CLAIM_INTERVAL_SECONDS,
@@ -139,6 +165,22 @@ export async function handleAgentApiRequest(request: Request, env: Env, path: st
     const screenshot = path.match(/^\/api\/agent\/jobs\/([0-9a-f-]{36})\/screenshot$/);
     if (screenshot) return agentScreenshot(request, env, instance, screenshot[1]);
     if (path === '/api/agent/jobs/claim') return agentClaim(request, env, instance);
+    if (path === '/api/agent/channel/claim') {
+      if (instance.active !== 1) {
+        return json({ error: 'inactive', message: 'This agent key is not the active instance.' }, 423);
+      }
+      const event = await dbClaimChannelEvent(env, instance.id);
+      return json({ event: event ? serializeChannelEvent(event) : null });
+    }
+    const channelComplete = path.match(/^\/api\/agent\/channel\/([0-9a-f-]{36})\/complete$/);
+    if (channelComplete) {
+      const body = await readJson(request);
+      if (typeof body.success !== 'boolean') return json({ error: 'bad_request', message: 'success (true/false) is required.' }, 400);
+      const message = str(body.message, 4000) ?? (body.success ? 'success' : 'Failed (no message).');
+      return (await dbCompleteChannelEvent(env, instance.id, channelComplete[1], { success: body.success, message }))
+        ? json({ ok: true })
+        : json({ error: 'not_claimed', message: 'This event is not being processed by this instance.' }, 409);
+    }
     if (path === '/api/agent/logs') return agentLogs(request, env, instance);
     const release = path.match(/^\/api\/agent\/jobs\/([0-9a-f-]{36})\/release$/);
     if (release) {
@@ -174,7 +216,7 @@ async function agentHeartbeat(request: Request, env: Env, instance: InstanceRow)
     const job = await dbGetJob(env, currentJobId);
     currentJobCancelled = !job || job.status !== 'claimed' || job.claimed_by !== instance.id;
   }
-  const settings = await dbGetSettings(env);
+  const [settings, channelPollSeconds] = await Promise.all([dbGetSettings(env), dbGetChannelPollSeconds(env)]);
   return json({
     instanceId: instance.id,
     label: instance.label,
@@ -182,6 +224,7 @@ async function agentHeartbeat(request: Request, env: Env, instance: InstanceRow)
     desiredRef: settings.desiredRef,
     heartbeatSeconds: HEARTBEAT_SECONDS,
     claimIntervalSeconds: CLAIM_INTERVAL_SECONDS,
+    channelPollSeconds,
     currentJobCancelled,
     serverTime: Date.now(),
   });
@@ -430,6 +473,76 @@ export async function handleAgentAdminRequest(request: Request, env: Env, path: 
         if (problem) return json({ error: 'bad_request', message: problem }, 400);
         return json(await evalSettingsResponse(env));
       }
+    }
+
+    if (path === '/api/admin-v2/agent/channel' && method === 'GET') {
+      const status = url.searchParams.get('status');
+      const channel = url.searchParams.get('channel');
+      const ccg = (url.searchParams.get('ccg') ?? '').trim();
+      let inventoryItemId: number | undefined;
+      if (ccg) {
+        const item = await dbFindItemByCcgNumber(env, ccg);
+        if (!item) return json({ events: [], counts: await dbChannelCounts(env), notFound: true });
+        inventoryItemId = item.id;
+      }
+      const [events, counts, instances, pollSeconds] = await Promise.all([
+        dbListChannelEvents(env, {
+          status: status && (CHANNEL_STATUSES as readonly string[]).includes(status) ? status : undefined,
+          channel: channel && (CHANNELS as readonly string[]).includes(channel) ? channel : undefined,
+          inventoryItemId,
+          limit: clampInt(url.searchParams.get('limit'), 100, 1, 500),
+        }),
+        dbChannelCounts(env),
+        dbListInstances(env),
+        dbGetChannelPollSeconds(env),
+      ]);
+      const labels = new Map(instances.map((i) => [i.id, i.label]));
+      return json({
+        events: events.map((e) => serializeChannelEvent(e, labels)),
+        counts,
+        types: CHANNEL_TYPES,
+        pollSeconds,
+        pollLimits: { min: MIN_CHANNEL_POLL_SECONDS, max: MAX_CHANNEL_POLL_SECONDS },
+        serverTime: Date.now(),
+      });
+    }
+
+    if (path === '/api/admin-v2/agent/channel' && method === 'POST') {
+      const body = await readJson(request);
+      if (!isChannelEventType(body.type)) {
+        return json({ error: 'bad_request', message: `type must be one of: ${CHANNEL_TYPES.join(', ')}.` }, 400);
+      }
+      const item = await dbFindItemByCcgNumber(env, str(body.ccgNumber, 30) ?? '');
+      if (!item) return json({ error: 'bad_request', message: 'No inventory item has that CCG number.' }, 400);
+      const { event, created } = await enqueueChannelEvent(env, {
+        type: body.type, inventoryItemId: item.id, ccgNumber: item.ccgNumber, createdBy: owner,
+      });
+      return json({ event: serializeChannelEvent(event), created });
+    }
+
+    const channelAction = path.match(/^\/api\/admin-v2\/agent\/channel\/([0-9a-f-]{36})\/(cancel|requeue|fail)$/);
+    if (channelAction && method === 'POST') {
+      const [, id, action] = channelAction;
+      if (action === 'cancel') {
+        return (await dbCancelChannelEvent(env, id))
+          ? json({ ok: true })
+          : json({ error: 'conflict', message: 'Only queued events can be cancelled.' }, 409);
+      }
+      if (action === 'fail') {
+        return (await dbFailStuckChannelEvent(env, id))
+          ? json({ ok: true })
+          : json({ error: 'conflict', message: 'Only events in processing can be marked failed.' }, 409);
+      }
+      const copy = await dbRequeueChannelEvent(env, id, owner);
+      return copy
+        ? json({ event: serializeChannelEvent(copy) })
+        : json({ error: 'conflict', message: 'Only failed or cancelled events can be requeued.' }, 409);
+    }
+
+    if (path === '/api/admin-v2/agent/channel-settings' && method === 'POST') {
+      const problem = await dbSetChannelPollSeconds(env, (await readJson(request)).pollSeconds);
+      if (problem) return json({ error: 'bad_request', message: problem }, 400);
+      return json({ pollSeconds: await dbGetChannelPollSeconds(env) });
     }
 
     if (path === '/api/admin-v2/agent/settings' && method === 'POST') {

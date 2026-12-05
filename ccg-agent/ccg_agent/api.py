@@ -55,6 +55,13 @@ class AgentApi:
     def release(self, job_id: str) -> None:
         self._post(f"/api/agent/jobs/{job_id}/release", {})
 
+    def channel_claim(self) -> dict[str, Any] | None:
+        """The oldest queued channel event, now 'processing' on this instance (or None)."""
+        return self._post("/api/agent/channel/claim", {}).get("event")
+
+    def channel_complete(self, event_id: str, success: bool, message: str) -> None:
+        self._post(f"/api/agent/channel/{event_id}/complete", {"success": success, "message": message})
+
     def send_logs(self, entries: list[dict[str, Any]]) -> None:
         self._post("/api/agent/logs", {"entries": entries})
 
