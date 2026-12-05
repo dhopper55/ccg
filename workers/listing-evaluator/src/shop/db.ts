@@ -580,6 +580,7 @@ export async function dbListGoogleMerchantProducts(env: Env): Promise<GoogleMerc
       imageLink: images[0],
       additionalImageLinks: images.slice(1),
       availability: Number(row.quantity ?? 0) > 0 ? 'in stock' : 'out of stock',
+      quantity: Math.max(0, Math.floor(Number(row.quantity ?? 0)) || 0),
       price: regularPrice > 0 ? regularPrice : effectivePrice,
       salePrice: salePrice > 0 && salePrice < regularPrice ? salePrice : 0,
       condition: normalizeGoogleMerchantCondition(row.condition),

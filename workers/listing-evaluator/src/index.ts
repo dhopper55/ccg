@@ -176,6 +176,7 @@ import {
 } from './shop/sitemap.js';
 import {
   handleGoogleMerchantFeed,
+  handleGoogleLocalInventoryFeed,
   handleShopReceiptTemplate,
 } from './shop/merchant.js';
 import { handleMetaStoreFeed } from './shop/meta-feed.js';
@@ -548,6 +549,14 @@ export default {
       (request.method === 'GET' || request.method === 'HEAD')
     ) {
       const response = await handleGoogleMerchantFeed(env);
+      return withCors(response, request, env);
+    }
+
+    if (
+      (path === '/api/shop/google-local-inventory.xml' || path === '/feeds/google-local-inventory.xml') &&
+      (request.method === 'GET' || request.method === 'HEAD')
+    ) {
+      const response = await handleGoogleLocalInventoryFeed(env);
       return withCors(response, request, env);
     }
 

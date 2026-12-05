@@ -46,6 +46,9 @@ export const SITEMAP_STATIC_URLS = [
   { loc: '/fender-telecaster-2026-contest/', changefreq: 'daily', priority: '0.8' },
 ];
 export const SHOP_BASE_PATH = '/guitars-and-gear-for-sale';
+// Store code of the Englewood shop's Google Business Profile; the local inventory
+// feed's g:store_code must match it for free local listings.
+export const GOOGLE_BUSINESS_PROFILE_STORE_CODE = '14180743502339761067';
 export const SHOP_STATIC_ORIGIN = 'https://ccg-2k1.pages.dev';
 export const DEFAULT_SALE_DESCRIPTION_POSTFIX = `📍 Local pickup in Englewood, CO
 

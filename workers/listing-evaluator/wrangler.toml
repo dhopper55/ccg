@@ -9,6 +9,7 @@ routes = [
   { pattern = "https://www.coalcreekguitars.com/api/*", zone_name = "coalcreekguitars.com" },
   { pattern = "https://www.coalcreekguitars.com/google-merchant-feed.xml", zone_name = "coalcreekguitars.com" },
   { pattern = "https://www.coalcreekguitars.com/feeds/meta.csv", zone_name = "coalcreekguitars.com" },
+  { pattern = "https://www.coalcreekguitars.com/feeds/google-local-inventory.xml", zone_name = "coalcreekguitars.com" },
   { pattern = "https://www.coalcreekguitars.com/sitemap.xml", zone_name = "coalcreekguitars.com" },
   { pattern = "https://www.coalcreekguitars.com/robots.txt", zone_name = "coalcreekguitars.com" },
   { pattern = "https://www.coalcreekguitars.com/guitars-and-gear-for-sale/*", zone_name = "coalcreekguitars.com" },

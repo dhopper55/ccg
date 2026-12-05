@@ -3,7 +3,7 @@ import { normalizeText } from '../utils/misc.js';
 import { dbListGoogleMerchantProducts } from './db.js';
 import { slugifyShopCategory, isValidSaleUrlSlug } from './db.js';
 import { escapeXml } from './sitemap.js';
-import { SHOP_BASE_PATH } from '../constants.js';
+import { SHOP_BASE_PATH, GOOGLE_BUSINESS_PROFILE_STORE_CODE } from '../constants.js';
 import type { ShopProductRow } from '../types/inventory.js';
 
 export type GoogleMerchantFeedProduct = {
@@ -14,6 +14,7 @@ export type GoogleMerchantFeedProduct = {
   imageLink: string;
   additionalImageLinks: string[];
   availability: 'in stock' | 'out of stock';
+  quantity: number;
   price: number;
   salePrice: number;
   condition: 'new' | 'used' | 'refurbished';
@@ -98,6 +99,51 @@ export async function handleGoogleMerchantFeed(env: Env): Promise<Response> {
   });
 }
 
+// Local inventory for free local listings: same products as the main feed, stocked
+// at the one Englewood store. Every item can be bought in store and picked up.
+export async function handleGoogleLocalInventoryFeed(env: Env): Promise<Response> {
+  const records = await dbListGoogleMerchantProducts(env);
+  const xml = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<rss version="2.0" xmlns:g="http://base.google.com/ns/1.0">',
+    '  <channel>',
+    '    <title>Coal Creek Guitars Local Inventory</title>',
+    ...records.map((record) => renderGoogleLocalInventoryItem(record, GOOGLE_BUSINESS_PROFILE_STORE_CODE)),
+    '  </channel>',
+    '</rss>',
+  ].join('\n');
+
+  return new Response(xml, {
+    headers: {
+      'content-type': 'application/xml; charset=UTF-8',
+      'cache-control': 'no-store, max-age=0',
+      'x-ccg-feed-source': 'google-local-inventory',
+      'x-ccg-feed-product-count': String(records.length),
+    },
+  });
+}
+
+export function renderGoogleLocalInventoryItem(product: GoogleMerchantFeedProduct, storeCode: string): string {
+  const inStock = product.availability === 'in stock';
+  const item: string[] = [
+    '    <item>',
+    `      <g:store_code>${escapeXml(storeCode)}</g:store_code>`,
+    `      <g:id>${escapeXml(product.id)}</g:id>`,
+    `      <g:availability>${inStock ? 'in_stock' : 'out_of_stock'}</g:availability>`,
+    `      <g:quantity>${inStock ? Math.max(1, product.quantity) : 0}</g:quantity>`,
+    `      <g:price>${formatMerchantPrice(product.price)}</g:price>`,
+  ];
+  if (product.salePrice > 0 && product.salePrice < product.price) {
+    item.push(`      <g:sale_price>${formatMerchantPrice(product.salePrice)}</g:sale_price>`);
+  }
+  item.push(
+    '      <g:pickup_method>buy</g:pickup_method>',
+    '      <g:pickup_SLA>same_day</g:pickup_SLA>',
+    '    </item>',
+  );
+  return item.join('\n');
+}
+
 export async function handleShopReceiptTemplate(templateCode: string, env: Env): Promise<Response> {
   const code = normalizeText(templateCode, '').slice(0, 100);
   if (!/^[a-z0-9_-]+$/i.test(code)) {
@@ -171,14 +217,12 @@ export function renderGoogleMerchantFeedItem(product: GoogleMerchantFeedProduct)
       '      <g:shipping_label>ships_nationwide</g:shipping_label>',
     );
   } else {
+    // Pickup-only: a $0 <g:shipping> would read as free US delivery, so keep these out
+    // of the online destinations. They still show in free local listings through the
+    // local inventory feed (handleGoogleLocalInventoryFeed).
     item.push(
-      '      <g:shipping>',
-      '        <g:country>US</g:country>',
-      '        <g:service>In-store pickup</g:service>',
-      '        <g:price>0.00 USD</g:price>',
-      '      </g:shipping>',
-      '      <g:pickup_method>buy</g:pickup_method>',
-      '      <g:pickup_SLA>same_day</g:pickup_SLA>',
+      '      <g:excluded_destination>Shopping_ads</g:excluded_destination>',
+      '      <g:excluded_destination>Free_listings</g:excluded_destination>',
     );
   }
 
