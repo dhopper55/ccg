@@ -85,6 +85,10 @@ export function handleRobotsTxt(): Response {
     [
       'User-agent: *',
       'Allow: /',
+      // Product images (site and Google Merchant feed) are served through these
+      // paths; the longer Allow rules win over the Disallow rules below for Googlebot.
+      'Allow: /cdn-cgi/image/',
+      'Allow: /api/inventory-image',
       'Disallow: /admin/',
       'Disallow: /dncbudget/',
       'Disallow: /api/',
