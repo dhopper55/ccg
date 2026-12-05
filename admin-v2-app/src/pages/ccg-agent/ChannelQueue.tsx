@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useState } from 'react';
-import { useNavigate } from 'react-router';
 import {
   Alert,
   Box,
@@ -96,6 +95,12 @@ function ago(ms: number | null, now: number): string {
   return `${Math.round(s / 86400)}d ago`;
 }
 
+// The item page in a new tab: a full admin URL (the app's base path + the route).
+const ADMIN_BASE = (import.meta.env.VITE_BASENAME || '/').replace(/\/+$/, '');
+function itemHref(inventoryItemId: number): string {
+  return `${ADMIN_BASE}${paths.inventoryItemWithId(String(inventoryItemId))}`;
+}
+
 function took(event: ChannelEvent, now: number): string {
   if (!event.claimedAt) return '-';
   const s = Math.round(((event.finishedAt ?? now) - event.claimedAt) / 1000);
@@ -104,7 +109,6 @@ function took(event: ChannelEvent, now: number): string {
 
 export default function ChannelQueue() {
   const { enqueueSnackbar } = useSnackbar();
-  const navigate = useNavigate();
   const [data, setData] = useState<ChannelData | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -327,7 +331,7 @@ export default function ChannelQueue() {
         </TextField>
         <TextField
           size="small"
-          label="Filter CCG #"
+          label="Show only CCG #"
           value={ccgFilter}
           onChange={(e) => setCcgFilter(e.target.value)}
           sx={{ width: 140 }}
@@ -373,11 +377,9 @@ export default function ChannelQueue() {
                 <TableCell onClick={(e) => e.stopPropagation()} sx={{ whiteSpace: 'nowrap' }}>
                   <Link
                     underline="hover"
-                    href={paths.inventoryItemWithId(String(event.inventoryItemId))}
-                    onClick={(e) => {
-                      e.preventDefault();
-                      navigate(paths.inventoryItemWithId(String(event.inventoryItemId)));
-                    }}
+                    href={itemHref(event.inventoryItemId)}
+                    target="_blank"
+                    rel="noopener noreferrer"
                   >
                     {event.ccgNumber}
                   </Link>
